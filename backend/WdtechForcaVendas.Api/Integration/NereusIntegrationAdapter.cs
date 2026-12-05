@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using WdtechForcaVendas.Api.Configuration;
 using WdtechForcaVendas.Api.Models;
@@ -27,22 +28,27 @@ public interface INereusIntegrationAdapter
 }
 
 /// <summary>
-/// Adaptador de integração nativa preparado para o serviço intermediário do Nereus.
-/// - Respeita estritamente ERP_WRITE_ENABLED=false sem abrir conexão nem simular confirmação.
-/// - Exige ErpPedidoId efetivo devolvido pelo serviço intermediário para confirmar integração.
-/// - Trata timeout, falhas transitórias com backoff exponencial, duplicidade (HTTP 409) e rejeições comerciais (4xx).
+/// Cliente C# nativo compatível com Embarcadero Delphi DataSnap REST (anServer.exe :8888):
+/// - Invoca TDynamicServerModuleSession.CallMethodOnServerJSON com ProcPedido no envelope {_parameters:[...]}.
+/// - Gerencia autenticação HTTP Basic e sessão DataSnap (Pragma: dssession=...).
+/// - NUNCA confirma pedido apenas por HTTP 200: exige confirmação efetiva via IErpOrderConfirmationLookup.
+/// - Respeita estritamente ERP_WRITE_ENABLED=false e política no-retry sem idempotência comprovada.
 /// </summary>
 public sealed class NereusIntegrationAdapter(
     AppOptions options,
     IHttpClientFactory httpClientFactory,
+    IErpOrderConfirmationLookup confirmationLookup,
     ILogger<NereusIntegrationAdapter> logger) : INereusIntegrationAdapter
 {
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
+    private readonly object _sessionLock = new();
+    private string? _dsSessionId;
+    private DateTime _dsSessionExpiresUtc = DateTime.MinValue;
 
     public async Task<NereusIntegrationResult> SendOrderAsync(LocalOrderDto order, CancellationToken ct)
     {
-        var envelope = NereusOrderMapper.MapFromLocalOrder(order);
-        var payloadJson = JsonSerializer.Serialize(envelope, JsonOpts);
+        var dataSnapInvoke = DataSnapProtocolMapper.BuildProcPedidoInvoke(order);
+        var payloadJson = JsonSerializer.Serialize(dataSnapInvoke, JsonOpts);
         var sw = Stopwatch.StartNew();
 
         // 1. Trava obrigatória de segurança — NUNCA grava nem simula confirmação enquanto false
@@ -59,7 +65,7 @@ public sealed class NereusIntegrationAdapter(
                 DuplicateReconciled: false,
                 Outcome: "BLOCKED_SAFETY",
                 Code: "ERP_WRITE_DISABLED",
-                Message: "Gravação no ANSG/Nereus desabilitada por segurança (ERP_WRITE_ENABLED=false). Pedido preservado na fila local aguardando homologação do serviço intermediário nativo do Nereus.",
+                Message: "Gravação no ANSG/Nereus desabilitada por segurança (ERP_WRITE_ENABLED=false). Pedido preservado na fila local aguardando instância Nereus de homologação isolada.",
                 ErpPedidoId: null,
                 HttpStatusCode: StatusCodes.Status423Locked,
                 DurationMs: sw.ElapsedMilliseconds,
@@ -67,9 +73,8 @@ public sealed class NereusIntegrationAdapter(
                 PayloadJson: payloadJson);
         }
 
-        // 2. Validação de configuração do serviço intermediário (sem inventar endpoint!)
-        if (string.IsNullOrWhiteSpace(options.NereusIntermediaryBaseUrl)
-            || string.IsNullOrWhiteSpace(options.NereusOrderPath))
+        // 2. Validação do endereço do anServer DataSnap
+        if (string.IsNullOrWhiteSpace(options.NereusIntermediaryBaseUrl))
         {
             sw.Stop();
             return new NereusIntegrationResult(
@@ -78,7 +83,7 @@ public sealed class NereusIntegrationAdapter(
                 DuplicateReconciled: false,
                 Outcome: "UNCONFIGURED",
                 Code: "NEREUS_SERVICE_UNCONFIGURED",
-                Message: "Endpoint nativo do serviço intermediário do Nereus ainda não configurado para homologação.",
+                Message: "URL base do serviço DataSnap anServer (homologação isolada) não configurada.",
                 ErpPedidoId: null,
                 HttpStatusCode: null,
                 DurationMs: sw.ElapsedMilliseconds,
@@ -86,9 +91,12 @@ public sealed class NereusIntegrationAdapter(
                 PayloadJson: payloadJson);
         }
 
+        var path = string.IsNullOrWhiteSpace(options.NereusOrderPath)
+            ? DataSnapProtocolMapper.DefaultCallMethodPath
+            : options.NereusOrderPath;
+        var targetUrl = $"{options.NereusIntermediaryBaseUrl.TrimEnd('/')}/{path.TrimStart('/')}";
         var maxRetries = Math.Clamp(options.NereusMaxRetries, 0, 4);
         var timeoutSec = Math.Clamp(options.NereusTimeoutSeconds, 2, 60);
-        var targetUrl = $"{options.NereusIntermediaryBaseUrl.TrimEnd('/')}/{options.NereusOrderPath.TrimStart('/')}";
 
         var client = httpClientFactory.CreateClient("NereusIntermediary");
         int attempt = 0;
@@ -100,33 +108,45 @@ public sealed class NereusIntegrationAdapter(
             {
                 using var req = new HttpRequestMessage(HttpMethod.Post, targetUrl)
                 {
-                    Content = JsonContent.Create(envelope, options: JsonOpts)
+                    Content = new StringContent(payloadJson, Encoding.UTF8, "application/json")
                 };
+                req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
                 req.Headers.Add("Idempotency-Key", order.OperationUuid);
-                req.Headers.Add("X-WDTECH-Empresa", order.IdEmp.ToString());
-                req.Headers.Add("X-WDTECH-Vendedor", order.IdVen.ToString());
-                if (!string.IsNullOrWhiteSpace(options.NereusAuthToken))
-                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.NereusAuthToken);
+                AttachDataSnapAuthAndSession(req);
 
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 cts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
 
                 using var resp = await client.SendAsync(req, cts.Token);
                 var statusCode = (int)resp.StatusCode;
-                NereusGatewayResponse? body = null;
-                try
+                CaptureDataSnapSession(resp);
+
+                var rawBody = await resp.Content.ReadAsStringAsync(cts.Token);
+
+                // Sessão expirada / 401 -> limpa sessão
+                if (resp.StatusCode == HttpStatusCode.Unauthorized)
                 {
-                    body = await resp.Content.ReadFromJsonAsync<NereusGatewayResponse>(JsonOpts, cts.Token);
-                }
-                catch
-                {
-                    // Corpo não-JSON será tratado abaixo
+                    ClearSession();
+                    sw.Stop();
+                    return new NereusIntegrationResult(
+                        Accepted: false,
+                        BlockedBySafetyFlag: false,
+                        DuplicateReconciled: false,
+                        Outcome: "REJECTED_BUSINESS",
+                        Code: "DATASNAP_UNAUTHORIZED",
+                        Message: "Autenticação Basic/Sessão DataSnap recusada pelo anServer (HTTP 401).",
+                        ErpPedidoId: null,
+                        HttpStatusCode: statusCode,
+                        DurationMs: sw.ElapsedMilliseconds,
+                        AttemptsMade: attempt,
+                        PayloadJson: payloadJson);
                 }
 
-                // Caso 1: Sucesso (2xx) — exige ErpPedidoId efetivo devolvido pelo Nereus!
+                // Resposta 2xx do DataSnap: interpretar {"result":[...]} e CONFIRMAR EFETIVAMENTE NO ERP
                 if (resp.IsSuccessStatusCode)
                 {
-                    if (body is null || !body.Accepted || string.IsNullOrWhiteSpace(body.ErpPedidoId))
+                    var (parsedOk, candidateId, parsedMsg) = ParseDataSnapResult(rawBody);
+                    if (!parsedOk || string.IsNullOrWhiteSpace(candidateId))
                     {
                         sw.Stop();
                         return new NereusIntegrationResult(
@@ -135,7 +155,31 @@ public sealed class NereusIntegrationAdapter(
                             DuplicateReconciled: false,
                             Outcome: "REJECTED_PROTOCOL",
                             Code: "ERP_MISSING_ORDER_ID",
-                            Message: "O serviço intermediário respondeu 2xx mas não retornou um identificador efetivo de pedido (ErpPedidoId). Confirmação recusada por segurança.",
+                            Message: parsedMsg ?? "O DataSnap respondeu 2xx sem retornar identificador efetivo do pedido (ID_PEDIDO). Confirmação recusada.",
+                            ErpPedidoId: null,
+                            HttpStatusCode: statusCode,
+                            DurationMs: sw.ElapsedMilliseconds,
+                            AttemptsMade: attempt,
+                            PayloadJson: payloadJson);
+                    }
+
+                    // Regra Sprint 6: NUNCA confirmar apenas pelo HTTP 200 — consultar efetivamente o ERP!
+                    var confirmation = await confirmationLookup.ConfirmOrderExistsAsync(
+                        order.IdEmp,
+                        order.OperationUuid,
+                        candidateId,
+                        ct);
+
+                    if (!confirmation.ConfirmedInErp || string.IsNullOrWhiteSpace(confirmation.ErpPedidoId))
+                    {
+                        sw.Stop();
+                        return new NereusIntegrationResult(
+                            Accepted: false,
+                            BlockedBySafetyFlag: false,
+                            DuplicateReconciled: false,
+                            Outcome: "OUTCOME_UNKNOWN_NO_RETRY",
+                            Code: "ERP_CONFIRMATION_NOT_FOUND",
+                            Message: $"O DataSnap respondeu HTTP {statusCode} (candidato {candidateId}), porém a consulta efetiva no ERP não localizou o pedido. Marcado como 'resultado_desconhecido' para reconciliação.",
                             ErpPedidoId: null,
                             HttpStatusCode: statusCode,
                             DurationMs: sw.ElapsedMilliseconds,
@@ -147,47 +191,53 @@ public sealed class NereusIntegrationAdapter(
                     return new NereusIntegrationResult(
                         Accepted: true,
                         BlockedBySafetyFlag: false,
-                        DuplicateReconciled: body.DuplicateDetected,
-                        Outcome: body.DuplicateDetected ? "DUPLICATE_RECONCILED" : "CONFIRMED",
-                        Code: body.DuplicateDetected ? "ERP_DUPLICATE_RECONCILED" : "ERP_CONFIRMED",
-                        Message: body.Message ?? $"Pedido confirmado no ERP Nereus (ID: {body.ErpPedidoId}).",
-                        ErpPedidoId: body.ErpPedidoId,
+                        DuplicateReconciled: false,
+                        Outcome: "CONFIRMED",
+                        Code: "ERP_CONFIRMED",
+                        Message: $"Pedido confirmado efetivamente no ERP Nereus (ID: {confirmation.ErpPedidoId}, Nro: {confirmation.NroPedido ?? "-"}, Status: {confirmation.ErpStatus ?? "-"}).",
+                        ErpPedidoId: confirmation.ErpPedidoId,
                         HttpStatusCode: statusCode,
                         DurationMs: sw.ElapsedMilliseconds,
                         AttemptsMade: attempt,
                         PayloadJson: payloadJson);
                 }
 
-                // Caso 2: Duplicidade (409 Conflict) com ErpPedidoId já existente -> reconciliação idempotente
-                if (resp.StatusCode == HttpStatusCode.Conflict && !string.IsNullOrWhiteSpace(body?.ErpPedidoId))
+                // Conflito 409: tentar confirmação efetiva de duplicidade no ERP
+                if (resp.StatusCode == HttpStatusCode.Conflict)
                 {
-                    sw.Stop();
-                    return new NereusIntegrationResult(
-                        Accepted: true,
-                        BlockedBySafetyFlag: false,
-                        DuplicateReconciled: true,
-                        Outcome: "DUPLICATE_RECONCILED",
-                        Code: "ERP_DUPLICATE_RECONCILED",
-                        Message: body.Message ?? $"Duplicidade reconciliada de forma idempotente com pedido já existente no ERP ({body.ErpPedidoId}).",
-                        ErpPedidoId: body.ErpPedidoId,
-                        HttpStatusCode: statusCode,
-                        DurationMs: sw.ElapsedMilliseconds,
-                        AttemptsMade: attempt,
-                        PayloadJson: payloadJson);
+                    var (_, candidateId, _) = ParseDataSnapResult(rawBody);
+                    var confirmation = await confirmationLookup.ConfirmOrderExistsAsync(
+                        order.IdEmp, order.OperationUuid, candidateId, ct);
+
+                    if (confirmation.ConfirmedInErp && !string.IsNullOrWhiteSpace(confirmation.ErpPedidoId))
+                    {
+                        sw.Stop();
+                        return new NereusIntegrationResult(
+                            Accepted: true,
+                            BlockedBySafetyFlag: false,
+                            DuplicateReconciled: true,
+                            Outcome: "DUPLICATE_RECONCILED",
+                            Code: "ERP_DUPLICATE_RECONCILED",
+                            Message: $"Duplicidade reconciliada e confirmada efetivamente no ERP ({confirmation.ErpPedidoId}).",
+                            ErpPedidoId: confirmation.ErpPedidoId,
+                            HttpStatusCode: statusCode,
+                            DurationMs: sw.ElapsedMilliseconds,
+                            AttemptsMade: attempt,
+                            PayloadJson: payloadJson);
+                    }
                 }
 
-                // Caso 3: Erro de negócio / validação 4xx (exceto 408/429) — NÃO fazer retry
+                // Erro 4xx de negócio (sem retry)
                 if (statusCode >= 400 && statusCode < 500 && statusCode != 408 && statusCode != 429)
                 {
                     sw.Stop();
-                    var criticas = body?.Criticas is { Count: > 0 } ? $" Críticas: {string.Join("; ", body.Criticas)}" : string.Empty;
                     return new NereusIntegrationResult(
                         Accepted: false,
                         BlockedBySafetyFlag: false,
                         DuplicateReconciled: false,
                         Outcome: "REJECTED_BUSINESS",
-                        Code: body?.ErrorCode ?? $"NEREUS_HTTP_{statusCode}",
-                        Message: (body?.Message ?? $"Rejeição comercial do Nereus (HTTP {statusCode}).") + criticas,
+                        Code: $"DATASNAP_HTTP_{statusCode}",
+                        Message: $"Rejeição comercial do anServer DataSnap (HTTP {statusCode}).",
                         ErpPedidoId: null,
                         HttpStatusCode: statusCode,
                         DurationMs: sw.ElapsedMilliseconds,
@@ -195,8 +245,7 @@ public sealed class NereusIntegrationAdapter(
                         PayloadJson: payloadJson);
                 }
 
-                // Caso 4: Falha transitória / resultado desconhecido (5xx / 408 / 429)
-                // Regra Sprint 4: NÃO repetir automaticamente sem comprovação formal de idempotência no Nereus!
+                // Resultado desconhecido (5xx) — sem retry automático enquanto NereusIdempotencyVerified=false
                 if (options.NereusIdempotencyVerified && attempt <= maxRetries)
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(200 * attempt), ct);
@@ -210,10 +259,10 @@ public sealed class NereusIntegrationAdapter(
                     BlockedBySafetyFlag: false,
                     DuplicateReconciled: false,
                     Outcome: unknownNoRetry ? "OUTCOME_UNKNOWN_NO_RETRY" : "ERROR_TRANSPORT",
-                    Code: body?.ErrorCode ?? (unknownNoRetry ? "NEREUS_OUTCOME_UNKNOWN" : $"NEREUS_HTTP_{statusCode}"),
-                    Message: body?.Message ?? (unknownNoRetry
-                        ? $"Resultado desconhecido (HTTP {statusCode}). Reenvio automático bloqueado porque a idempotência no Nereus ainda não foi comprovada."
-                        : $"Falha no serviço intermediário Nereus após {attempt} tentativa(s) (HTTP {statusCode})."),
+                    Code: unknownNoRetry ? "NEREUS_OUTCOME_UNKNOWN" : $"DATASNAP_HTTP_{statusCode}",
+                    Message: unknownNoRetry
+                        ? $"Resultado desconhecido do anServer (HTTP {statusCode}). Reenvio automático bloqueado até reconciliação."
+                        : $"Falha no serviço DataSnap anServer após {attempt} tentativa(s) (HTTP {statusCode}).",
                     ErpPedidoId: null,
                     HttpStatusCode: statusCode,
                     DurationMs: sw.ElapsedMilliseconds,
@@ -237,8 +286,8 @@ public sealed class NereusIntegrationAdapter(
                     Outcome: noRetry ? "OUTCOME_UNKNOWN_NO_RETRY" : "TIMEOUT",
                     Code: noRetry ? "NEREUS_TIMEOUT_NO_RETRY" : "NEREUS_TIMEOUT",
                     Message: noRetry
-                        ? $"Timeout ({timeoutSec}s) com resultado desconhecido. Reenvio automático desabilitado até comprovação de idempotência no Nereus."
-                        : $"Timeout ({timeoutSec}s) ao comunicar com o serviço intermediário Nereus após {attempt} tentativa(s).",
+                        ? $"Timeout ({timeoutSec}s) com resultado desconhecido. Reenvio bloqueado até reconciliação no ERP."
+                        : $"Timeout ({timeoutSec}s) ao comunicar com o DataSnap anServer após {attempt} tentativa(s).",
                     ErpPedidoId: null,
                     HttpStatusCode: StatusCodes.Status504GatewayTimeout,
                     DurationMs: sw.ElapsedMilliseconds,
@@ -262,8 +311,8 @@ public sealed class NereusIntegrationAdapter(
                     Outcome: noRetry ? "OUTCOME_UNKNOWN_NO_RETRY" : "ERROR_TRANSPORT",
                     Code: noRetry ? "NEREUS_NETWORK_NO_RETRY" : "NEREUS_UNREACHABLE",
                     Message: noRetry
-                        ? $"Falha de rede com resultado desconhecido ({ex.Message}). Reenvio automático desabilitado até comprovação de idempotência no Nereus."
-                        : $"Serviço intermediário Nereus inacessível após {attempt} tentativa(s): {ex.Message}",
+                        ? $"Falha de rede com resultado desconhecido ({ex.Message}). Reenvio bloqueado até reconciliação."
+                        : $"Serviço DataSnap anServer inacessível após {attempt} tentativa(s): {ex.Message}",
                     ErpPedidoId: null,
                     HttpStatusCode: StatusCodes.Status503ServiceUnavailable,
                     DurationMs: sw.ElapsedMilliseconds,
@@ -277,7 +326,7 @@ public sealed class NereusIntegrationAdapter(
             Accepted: false,
             BlockedBySafetyFlag: false,
             DuplicateReconciled: false,
-            Outcome: "ERROR_TRANSPORT",
+            Outcome: "OUTCOME_UNKNOWN_NO_RETRY",
             Code: "NEREUS_RETRY_EXHAUSTED",
             Message: "Tentativas de integração esgotadas.",
             ErpPedidoId: null,
@@ -285,5 +334,114 @@ public sealed class NereusIntegrationAdapter(
             DurationMs: sw.ElapsedMilliseconds,
             AttemptsMade: attempt,
             PayloadJson: payloadJson);
+    }
+
+    private void AttachDataSnapAuthAndSession(HttpRequestMessage req)
+    {
+        if (!string.IsNullOrWhiteSpace(options.NereusDataSnapUsername))
+        {
+            var creds = $"{options.NereusDataSnapUsername}:{options.NereusDataSnapPassword}";
+            var basic = Convert.ToBase64String(Encoding.UTF8.GetBytes(creds));
+            req.Headers.Authorization = new AuthenticationHeaderValue("Basic", basic);
+        }
+        else if (!string.IsNullOrWhiteSpace(options.NereusAuthToken))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.NereusAuthToken);
+        }
+
+        lock (_sessionLock)
+        {
+            if (!string.IsNullOrWhiteSpace(_dsSessionId) && DateTime.UtcNow < _dsSessionExpiresUtc)
+            {
+                req.Headers.TryAddWithoutValidation("Pragma", $"dssession={_dsSessionId}");
+            }
+        }
+    }
+
+    private void CaptureDataSnapSession(HttpResponseMessage resp)
+    {
+        if (!resp.Headers.TryGetValues("Pragma", out var pragmas))
+            return;
+
+        var (sid, exp) = DataSnapProtocolMapper.ParsePragmaSession(pragmas);
+        if (string.IsNullOrWhiteSpace(sid)) return;
+
+        lock (_sessionLock)
+        {
+            _dsSessionId = sid;
+            _dsSessionExpiresUtc = exp ?? DateTime.UtcNow.AddMinutes(15);
+        }
+    }
+
+    private void ClearSession()
+    {
+        lock (_sessionLock)
+        {
+            _dsSessionId = null;
+            _dsSessionExpiresUtc = DateTime.MinValue;
+        }
+    }
+
+    /// <summary>
+    /// Interpreta o envelope padrão Embarcadero DataSnap REST: {"result": [ { "ID_PEDIDO": "...", ... } ]}.
+    /// </summary>
+    private static (bool Ok, string? CandidateId, string? Message) ParseDataSnapResult(string rawJson)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson))
+            return (false, null, "Resposta vazia do DataSnap.");
+
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            var root = doc.RootElement;
+
+            if (root.TryGetProperty("error", out var errEl))
+                return (false, null, errEl.GetString() ?? "Erro retornado pelo DataSnap.");
+
+            JsonElement payload = root;
+            if (root.TryGetProperty("result", out var resArr) && resArr.ValueKind == JsonValueKind.Array && resArr.GetArrayLength() > 0)
+            {
+                payload = resArr[0];
+            }
+
+            if (payload.ValueKind == JsonValueKind.Object)
+            {
+                string? id = TryGetStringIgnoreCase(payload, "ID_PEDIDO")
+                    ?? TryGetStringIgnoreCase(payload, "erpPedidoId")
+                    ?? TryGetStringIgnoreCase(payload, "id_pedido");
+                string? msg = TryGetStringIgnoreCase(payload, "MENSAGEM")
+                    ?? TryGetStringIgnoreCase(payload, "message");
+                return (!string.IsNullOrWhiteSpace(id), id, msg);
+            }
+
+            if (payload.ValueKind == JsonValueKind.String)
+            {
+                var val = payload.GetString();
+                return (!string.IsNullOrWhiteSpace(val), val, null);
+            }
+
+            return (false, null, "Formato de resposta DataSnap não reconhecido.");
+        }
+        catch
+        {
+            return (false, null, "Resposta DataSnap não é um JSON válido.");
+        }
+    }
+
+    private static string? TryGetStringIgnoreCase(JsonElement obj, string name)
+    {
+        foreach (var prop in obj.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return prop.Value.ValueKind switch
+                {
+                    JsonValueKind.String => prop.Value.GetString(),
+                    JsonValueKind.Number => prop.Value.GetRawText(),
+                    _ => null
+                };
+            }
+        }
+        return null;
     }
 }

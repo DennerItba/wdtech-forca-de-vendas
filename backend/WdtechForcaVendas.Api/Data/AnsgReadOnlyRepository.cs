@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Npgsql;
 using NpgsqlTypes;
 using WdtechForcaVendas.Api.Configuration;
+using WdtechForcaVendas.Api.Integration;
 using WdtechForcaVendas.Api.Models;
 
 namespace WdtechForcaVendas.Api.Data;
@@ -12,6 +13,7 @@ namespace WdtechForcaVendas.Api.Data;
 /// baseadas nos campos reais identificados nos relatórios locais do ANSG.
 /// </summary>
 public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOptions appOptions)
+    : IErpOrderConfirmationLookup
 {
     private static void AddNullableText(NpgsqlCommand cmd, string name, string? value)
         => cmd.Parameters.Add(name, NpgsqlDbType.Text).Value = (object?)value ?? DBNull.Value;
@@ -942,6 +944,56 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             issues.Add(new OrderValidationIssueDto("WARNING", "ERP_OFFLINE_REVALIDATION",
                 $"Não foi possível revalidar em tempo real no ANSG ({ex.Message}). Pedido mantido na fila local para revalidação posterior."));
             return new OrderRevalidationResultDto(true, requiresManager, subtotal, descontoTotal, Math.Max(0m, subtotal - descontoTotal), issues);
+        }
+    }
+
+    public async Task<ErpOrderConfirmation> ConfirmOrderExistsAsync(
+        long idEmp,
+        string operationUuid,
+        string? candidateErpPedidoId,
+        CancellationToken ct)
+    {
+        try
+        {
+            var (conn, tx) = await OpenReadOnlyAsync(ct);
+            await using var _c = conn;
+            await using var _t = tx;
+
+            const string sql = """
+                SELECT id_pedido, nro_pedido, status
+                  FROM public.vnd_pedido
+                 WHERE id_emp = @idEmp
+                   AND (
+                        codigo_integracao = @opUuid
+                        OR (@candidateId IS NOT NULL AND id_pedido = @candidateId)
+                       )
+                 ORDER BY dt_venda DESC, hr_venda DESC
+                 LIMIT 1;
+                """;
+
+            await using var cmd = new NpgsqlCommand(sql, conn, tx);
+            cmd.Parameters.AddWithValue("@idEmp", idEmp);
+            cmd.Parameters.AddWithValue("@opUuid", operationUuid.Trim());
+            AddNullableText(cmd, "@candidateId", string.IsNullOrWhiteSpace(candidateErpPedidoId) ? null : candidateErpPedidoId.Trim());
+
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            if (await r.ReadAsync(ct))
+            {
+                var idPedido = r.GetString(0);
+                var nro = r.IsDBNull(1) ? null : r.GetString(1);
+                var st = r.IsDBNull(2) ? null : r.GetString(2);
+                await r.CloseAsync();
+                await tx.CommitAsync(ct);
+                return new ErpOrderConfirmation(true, idPedido, nro, st);
+            }
+
+            await r.CloseAsync();
+            await tx.CommitAsync(ct);
+            return new ErpOrderConfirmation(false, null, null, null);
+        }
+        catch
+        {
+            return new ErpOrderConfirmation(false, null, null, null);
         }
     }
 }

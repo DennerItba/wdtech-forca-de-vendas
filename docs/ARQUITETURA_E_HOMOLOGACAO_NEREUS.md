@@ -51,7 +51,13 @@ A partir dos serviços locais em `C:\Nereus\Server\` correlacionados com a anál
   - Estado persistente `resultado_desconhecido` em `local_orders`: impede reenvio manual ou automático (HTTP `409 Conflict` / `RECONCILIATION_REQUIRED`) até reconciliação administrativa auditada (`POST /api/admin/integracoes/{uuid}/reconciliar`).
   - Proteção contra duplicidade após reinicialização da API: marcação persistente `sync_in_flight_at_utc` recuperada automaticamente na inicialização para `resultado_desconhecido`.
   - Ambiente de homologação isolado em `scripts/homologacao/start_homologacao_isolada.ps1` (`WDTECH_SKIP_DOTENV=true`, `local-data/homologacao/wdtech_homolog.db`, proibição de escrita em `ansg`).
-  - **`ERP_WRITE_ENABLED=false` mantido em produção.**
+- **Cliente C# DataSnap REST nativo (Sprint 6):**
+  - Implementado em `backend/WdtechForcaVendas.Api/Integration/NereusDataSnapProtocol.cs` e `NereusIntegrationAdapter.cs`, utilizando diretamente `POST /datasnap/rest/TDynamicServerModuleSession/CallMethodOnServerJSON` com `{"_parameters":["ProcPedido",{"VND_PEDIDO":...,"VND_PEDIDO_PROD":...,"VND_PEDIDO_PGTO":...}]}`, autenticação `Basic` e gerenciamento de sessão via cabeçalho `Pragma: dssession=...`.
+  - **Confirmação efetiva obrigatória (`IErpOrderConfirmationLookup`):** uma resposta HTTP 200 do DataSnap **nunca** confirma o pedido isoladamente; o adaptador consulta efetivamente `public.vnd_pedido` em modo `READ ONLY`. Caso o registro não seja localizado, o pedido vai para `resultado_desconhecido` (`ERP_CONFIRMATION_NOT_FOUND`).
+- **Bloqueio de homologação comercial ao vivo (Sprint 6):**
+  - Verificação em `pg_database` confirmou apenas os bancos `ansg` (produção), `ansg_log` e `postgres`, e apenas a instância de produção de `anServer.exe` (`C:\Nereus\Server\anServer.ini`).
+  - Por não existir uma instância Nereus de homologação efetivamente isolada (`ansg_homolog` + `anServer` dedicado), **nenhum pedido real foi transmitido** e **`ERP_WRITE_ENABLED=false` permanece ativo**.
+  - Assim que uma instância isolada de homologação for provisionada, execute `scripts/homologacao/start_homologacao_isolada.ps1` apontando para o `anServer` e o banco `ansg_homolog` dedicados.
 
 ### Checklist antes de habilitar `ERP_WRITE_ENABLED=true`
 1. Obter/validar o mapeamento oficial de protocolo, endpoint e autenticação do serviço intermediário do Nereus (`NEREUS_INTERMEDIARY_URL`, `NEREUS_ORDER_PATH`, `NEREUS_AUTH_TOKEN`).

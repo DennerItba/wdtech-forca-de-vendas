@@ -53,6 +53,12 @@ var appOptions = new AppOptions
         ?? string.Empty,
     NereusOrderPath = Environment.GetEnvironmentVariable("NEREUS_ORDER_PATH")
         ?? builder.Configuration["App:NereusOrderPath"]
+        ?? DataSnapProtocolMapper.DefaultCallMethodPath,
+    NereusDataSnapUsername = Environment.GetEnvironmentVariable("NEREUS_DATASNAP_USER")
+        ?? builder.Configuration["App:NereusDataSnapUsername"]
+        ?? string.Empty,
+    NereusDataSnapPassword = Environment.GetEnvironmentVariable("NEREUS_DATASNAP_PASSWORD")
+        ?? builder.Configuration["App:NereusDataSnapPassword"]
         ?? string.Empty,
     NereusAuthToken = Environment.GetEnvironmentVariable("NEREUS_AUTH_TOKEN")
         ?? builder.Configuration["App:NereusAuthToken"]
@@ -84,6 +90,7 @@ builder.Services.AddSingleton<JwtTokenService>();
 builder.Services.AddSingleton<LocalOperationalDb>();
 builder.Services.AddHttpClient("NereusIntermediary");
 builder.Services.AddSingleton<AnsgReadOnlyRepository>();
+builder.Services.AddSingleton<IErpOrderConfirmationLookup>(sp => sp.GetRequiredService<AnsgReadOnlyRepository>());
 builder.Services.AddSingleton<INereusIntegrationAdapter, NereusIntegrationAdapter>();
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)

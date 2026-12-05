@@ -10,7 +10,9 @@ public sealed class AppOptions
     public int JwtExpirationMinutes { get; set; } = 480;
     public string ConfigEncryptionKey { get; set; } = string.Empty;
     public string NereusIntermediaryBaseUrl { get; set; } = string.Empty;
-    public string NereusOrderPath { get; set; } = string.Empty;
+    public string NereusOrderPath { get; set; } = "/datasnap/rest/TDynamicServerModuleSession/CallMethodOnServerJSON";
+    public string NereusDataSnapUsername { get; set; } = string.Empty;
+    public string NereusDataSnapPassword { get; set; } = string.Empty;
     public string NereusAuthToken { get; set; } = string.Empty;
     public int NereusTimeoutSeconds { get; set; } = 15;
     public int NereusMaxRetries { get; set; } = 2;
