@@ -6,6 +6,8 @@ import type {
   DashboardData,
   ErpDiagnostics,
   FormaPagamento,
+  IntegrationAttempt,
+  IntegrationMonitorSummary,
   LocalOrder,
   LoginResponse,
   OrderRevalidationResult,
@@ -185,4 +187,19 @@ export const api = {
     }),
 
   getAuditLogs: () => apiFetch<AuditLog[]>('/api/admin/auditoria?limit=50'),
+
+  getIntegrationSummary: () => apiFetch<IntegrationMonitorSummary>('/api/admin/integracoes/resumo'),
+
+  getIntegrationAttempts: (limit = 100) =>
+    apiFetch<IntegrationAttempt[]>(`/api/admin/integracoes/tentativas?limit=${limit}`),
+
+  reprocessPendingIntegrations: () =>
+    apiFetch<{
+      erpWriteEnabled: boolean;
+      processed: number;
+      confirmed: number;
+      blocked: number;
+      failed: number;
+      message: string;
+    }>('/api/admin/integracoes/reprocessar-pendentes', { method: 'POST' }),
 };

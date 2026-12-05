@@ -136,11 +136,24 @@ public sealed class PedidosController(
 
         // Aciona adaptador Nereus (respeita ERP_WRITE_ENABLED=false e NUNCA simula confirmação)
         var integrationResult = await nereusAdapter.SendOrderAsync(order, ct);
+        localDb.RecordIntegrationAttempt(
+            order.OperationUuid,
+            order.IdEmp,
+            order.IdVen,
+            integrationResult.AttemptsMade,
+            integrationResult.DurationMs,
+            integrationResult.HttpStatusCode,
+            integrationResult.Outcome,
+            integrationResult.Code,
+            integrationResult.ErpPedidoId,
+            integrationResult.Message);
+
         if (!integrationResult.Accepted)
         {
+            var nextStatus = integrationResult.Outcome == "REJECTED_BUSINESS" ? "rejeitado" : "pendente";
             localDb.UpdateOrderIntegrationState(
                 order.OperationUuid,
-                "pendente",
+                nextStatus,
                 null,
                 integrationResult.Message,
                 erpIntegrado: false,
@@ -150,12 +163,19 @@ public sealed class PedidosController(
             localDb.AddAudit(username, role, idEmp, idVen, "SYNC_BLOCKED_OR_FAILED",
                 $"pedido:{order.OperationUuid}", $"{integrationResult.Code}: {integrationResult.Message}");
 
-            var pending = localDb.GetLocalOrder(order.OperationUuid, idEmp, isPriv, idVen)!;
-            return StatusCode(StatusCodes.Status423Locked, new
+            var updated = localDb.GetLocalOrder(order.OperationUuid, idEmp, isPriv, idVen)!;
+            var statusCode = integrationResult.BlockedBySafetyFlag
+                ? StatusCodes.Status423Locked
+                : integrationResult.Outcome == "REJECTED_BUSINESS"
+                    ? StatusCodes.Status422UnprocessableEntity
+                    : StatusCodes.Status502BadGateway;
+
+            return StatusCode(statusCode, new
             {
-                order = pending,
+                order = updated,
                 integrated = false,
                 blockedBySafetyFlag = integrationResult.BlockedBySafetyFlag,
+                outcome = integrationResult.Outcome,
                 code = integrationResult.Code,
                 message = integrationResult.Message
             });
@@ -169,8 +189,18 @@ public sealed class PedidosController(
             erpIntegrado: true,
             revalidation: reval);
 
+        localDb.AddAudit(username, role, idEmp, idVen, "ORDER_ERP_CONFIRMED",
+            $"pedido:{order.OperationUuid}", $"Confirmado no ERP Nereus com ID={integrationResult.ErpPedidoId}");
+
         var confirmed = localDb.GetLocalOrder(order.OperationUuid, idEmp, isPriv, idVen)!;
-        return Ok(new { order = confirmed, integrated = true, message = integrationResult.Message });
+        return Ok(new
+        {
+            order = confirmed,
+            integrated = true,
+            duplicateReconciled = integrationResult.DuplicateReconciled,
+            erpPedidoId = integrationResult.ErpPedidoId,
+            message = integrationResult.Message
+        });
     }
 
     [HttpGet("erros-sincronizacao")]

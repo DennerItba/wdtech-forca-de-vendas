@@ -50,7 +50,15 @@ var appOptions = new AppOptions
     ConfigEncryptionKey = resolvedEncKey,
     NereusIntermediaryBaseUrl = Environment.GetEnvironmentVariable("NEREUS_INTERMEDIARY_URL")
         ?? builder.Configuration["App:NereusIntermediaryBaseUrl"]
-        ?? string.Empty
+        ?? string.Empty,
+    NereusOrderPath = Environment.GetEnvironmentVariable("NEREUS_ORDER_PATH")
+        ?? builder.Configuration["App:NereusOrderPath"]
+        ?? string.Empty,
+    NereusAuthToken = Environment.GetEnvironmentVariable("NEREUS_AUTH_TOKEN")
+        ?? builder.Configuration["App:NereusAuthToken"]
+        ?? string.Empty,
+    NereusTimeoutSeconds = int.TryParse(Environment.GetEnvironmentVariable("NEREUS_TIMEOUT_SECONDS"), out var ts) ? ts : 15,
+    NereusMaxRetries = int.TryParse(Environment.GetEnvironmentVariable("NEREUS_MAX_RETRIES"), out var mr) ? mr : 2
 };
 
 var initialErpConfig = new ErpConnectionConfig
@@ -70,6 +78,7 @@ builder.Services.AddSingleton<OrderConcurrencyGuard>();
 builder.Services.AddSingleton<LoginRateLimiter>();
 builder.Services.AddSingleton<JwtTokenService>();
 builder.Services.AddSingleton<LocalOperationalDb>();
+builder.Services.AddHttpClient("NereusIntermediary");
 builder.Services.AddSingleton<AnsgReadOnlyRepository>();
 builder.Services.AddSingleton<INereusIntegrationAdapter, NereusIntegrationAdapter>();
 

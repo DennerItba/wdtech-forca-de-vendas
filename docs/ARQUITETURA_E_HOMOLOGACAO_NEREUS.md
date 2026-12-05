@@ -23,13 +23,29 @@
   - Pedidos e orçamentos são montados, revalidados comercialmente (preço, estoque, desconto máximo, bloqueio/limite do cliente) e salvos localmente com identificador **UUID**.
   - Qualquer tentativa de sincronização retorna HTTP `423 Locked` com código `ERP_WRITE_DISABLED`, preservando o pedido como `pendente` (`erpIntegrado: false`) — **nunca simulando confirmação de integração**.
 
-## 3. Checklist de Homologação da Integração com o Nereus (Fase 6)
+## 3. Diagnóstico e Checklist de Homologação Nereus (Sprint 3)
 
-Antes de habilitar `ERP_WRITE_ENABLED=true`:
-1. Identificar e validar o serviço intermediário nativo utilizado pelo aplicativo de balcão do Nereus (protocolo, autenticação e endpoint de homologação).
-2. Validar o preenchimento de `vnd_pedido_integracao` e a compatibilidade com os gatilhos nativos (`func_trg_vnd_pedido_mobile_dupli` e `func_trg_vnd_pedido_verif_status`).
+### Achados técnicos locais (somente leitura)
+- **Serviços Nereus detectados no host local (`C:\Nereus`)**:
+  - `anServer` (portas TCP `3360` e `8888`)
+  - `anServerCRUD` (porta TCP `3560`)
+  - `anReplicationServer` (portas TCP `3460` e `8988`)
+- **Estrutura real de pedidos no ANSG (`vnd_pedido`, `vnd_pedido_prod`, `vnd_pedido_pgto`, `vnd_pedido_integracao`)**:
+  - Valores reais de `vnd_pedido.tipo`: `DAV` (pedidos), `ORC` (orçamentos), `PRE`, `DAV-OS`.
+  - Valores reais de `vnd_pedido.status`: `ABERTO`, `FECHADO`, `ABORTADO`, `CANCELADO`, `INUTILIZADO`.
+  - `vnd_pedido.situacao`: `PROCESSADO`.
+  - `vnd_pedido_integracao` contém `(id_pedido_integracao, id_pedido, id_emp, id_pdv, json, dt_ht_registro, criticas)` — atualmente com `0` registros no banco local.
+  - Triggers ativas preservadas: `trg_vnd_pedido_gerar_log`, `trg_vnd_pedido_log_ae1` (`processa_logwithtoken()`), `trg_vnd_pedido_mobile_dupli` (`func_trg_vnd_pedido_mobile_dupli()`), `trg_vnd_pedido_verif_status` (`func_trg_vnd_pedido_verif_status()`).
+
+### Bloqueio técnico documentado para ativação da escrita nativa
+- A especificação oficial do protocolo/endpoints e autenticação do aplicativo Android de balcão original (comunicação com `anServer` / `anServerCRUD`) **não está presente no workspace atual**, e `vnd_pedido_integracao` não possui amostras de payload JSON gravadas.
+- Conforme as regras de segurança, **nenhum endpoint ou regra comercial foi inventado** e **`ERP_WRITE_ENABLED=false` permanece ativo**.
+
+### Checklist antes de habilitar `ERP_WRITE_ENABLED=true`
+1. Obter/validar o mapeamento oficial de protocolo, endpoint e autenticação do serviço intermediário do Nereus (`NEREUS_INTERMEDIARY_URL`, `NEREUS_ORDER_PATH`, `NEREUS_AUTH_TOKEN`).
+2. Validar em ambiente de homologação isolado o recebimento do envelope canônico (`NereusOrderEnvelope`), o retorno efetivo de `ErpPedidoId`, e a compatibilidade com os gatilhos nativos (`func_trg_vnd_pedido_mobile_dupli` e `func_trg_vnd_pedido_verif_status`).
 3. Confirmar que o Nereus permanece integralmente responsável pelo processamento comercial, baixa de estoque e emissão fiscal.
-4. Executar pedido piloto em ambiente de homologação e auditar idempotência por `OperationUuid`.
+4. Auditar reprocessamento controlado e reconciliação de duplicidade (`Idempotency-Key` / HTTP `409`) pela tela **Monitor Nereus**.
 
 ## 4. Acesso Externo Seguro (Cloudflare Tunnel)
 

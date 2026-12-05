@@ -15,9 +15,11 @@ public class SecurityAndIntegrationTests : IClassFixture<WebApplicationFactory<P
     public SecurityAndIntegrationTests(WebApplicationFactory<Program> factory)
     {
         var tempDb = Path.Combine(Path.GetTempPath(), $"wdtech_test_{Guid.NewGuid():N}.db");
-        Environment.SetEnvironmentVariable("WDTECH_LOCAL_DB", tempDb);
-        Environment.SetEnvironmentVariable("ERP_WRITE_ENABLED", "false");
-        _factory = factory;
+        _factory = factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("App:LocalDatabasePath", tempDb);
+            builder.UseSetting("App:ErpWriteEnabled", "false");
+        });
     }
 
     [Fact]

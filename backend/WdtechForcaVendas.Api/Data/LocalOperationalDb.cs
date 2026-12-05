@@ -133,6 +133,24 @@ public sealed class LocalOperationalDb
 
             CREATE INDEX IF NOT EXISTS idx_discount_approvals_lookup
                 ON discount_approvals(operation_uuid, id_emp, requested_by_ven);
+
+            CREATE TABLE IF NOT EXISTS integration_attempts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                operation_uuid TEXT NOT NULL,
+                id_emp INTEGER NOT NULL,
+                id_ven INTEGER NOT NULL,
+                attempts_made INTEGER NOT NULL,
+                attempted_at_utc TEXT NOT NULL,
+                duration_ms INTEGER NOT NULL,
+                http_status_code INTEGER NULL,
+                outcome TEXT NOT NULL,
+                code TEXT NOT NULL,
+                erp_pedido_id TEXT NULL,
+                message TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_integration_attempts_emp
+                ON integration_attempts(id_emp, id DESC);
             """;
         cmd.ExecuteNonQuery();
 
@@ -654,6 +672,183 @@ public sealed class LocalOperationalDb
                 r.GetString(4)));
         }
         return list;
+    }
+
+    public void RecordIntegrationAttempt(
+        string operationUuid,
+        long idEmp,
+        long idVen,
+        int attemptsMade,
+        long durationMs,
+        int? httpStatusCode,
+        string outcome,
+        string code,
+        string? erpPedidoId,
+        string message)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO integration_attempts (
+                operation_uuid, id_emp, id_ven, attempts_made, attempted_at_utc,
+                duration_ms, http_status_code, outcome, code, erp_pedido_id, message
+            ) VALUES ($uuid, $emp, $ven, $att, $ts, $dur, $http, $out, $code, $erpid, $msg);
+            """;
+        cmd.Parameters.AddWithValue("$uuid", operationUuid.Trim());
+        cmd.Parameters.AddWithValue("$emp", idEmp);
+        cmd.Parameters.AddWithValue("$ven", idVen);
+        cmd.Parameters.AddWithValue("$att", attemptsMade);
+        cmd.Parameters.AddWithValue("$ts", DateTime.UtcNow.ToString("O"));
+        cmd.Parameters.AddWithValue("$dur", durationMs);
+        cmd.Parameters.AddWithValue("$http", (object?)httpStatusCode ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$out", outcome);
+        cmd.Parameters.AddWithValue("$code", code);
+        cmd.Parameters.AddWithValue("$erpid", (object?)erpPedidoId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$msg", message);
+        cmd.ExecuteNonQuery();
+    }
+
+    public IReadOnlyList<IntegrationAttemptDto> ListIntegrationAttempts(long idEmp, bool includeAllCompanies, int limit = 100)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = includeAllCompanies
+            ? """
+              SELECT id, operation_uuid, id_emp, id_ven, attempts_made, attempted_at_utc,
+                     duration_ms, http_status_code, outcome, code, erp_pedido_id, message
+                FROM integration_attempts
+               ORDER BY id DESC
+               LIMIT $lim;
+              """
+            : """
+              SELECT id, operation_uuid, id_emp, id_ven, attempts_made, attempted_at_utc,
+                     duration_ms, http_status_code, outcome, code, erp_pedido_id, message
+                FROM integration_attempts
+               WHERE id_emp = $emp
+               ORDER BY id DESC
+               LIMIT $lim;
+              """;
+        if (!includeAllCompanies) cmd.Parameters.AddWithValue("$emp", idEmp);
+        cmd.Parameters.AddWithValue("$lim", limit);
+
+        var list = new List<IntegrationAttemptDto>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(new IntegrationAttemptDto(
+                r.GetInt64(0),
+                r.GetString(1),
+                r.GetInt64(2),
+                r.GetInt64(3),
+                r.GetInt32(4),
+                DateTime.Parse(r.GetString(5)).ToUniversalTime(),
+                r.GetInt64(6),
+                r.IsDBNull(7) ? null : r.GetInt32(7),
+                r.GetString(8),
+                r.GetString(9),
+                r.IsDBNull(10) ? null : r.GetString(10),
+                r.GetString(11)));
+        }
+        return list;
+    }
+
+    public IntegrationMonitorSummaryDto GetIntegrationMonitorSummary(
+        long idEmp,
+        bool includeAllCompanies,
+        AppOptions appOptions)
+    {
+        using var conn = OpenConnection();
+        int totalOrd = 0, rasc = 0, pend = 0, conf = 0, rej = 0;
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = includeAllCompanies
+                ? """
+                  SELECT COUNT(*),
+                         COALESCE(SUM(CASE WHEN status='rascunho' THEN 1 ELSE 0 END), 0),
+                         COALESCE(SUM(CASE WHEN status='pendente' THEN 1 ELSE 0 END), 0),
+                         COALESCE(SUM(CASE WHEN status='confirmado' THEN 1 ELSE 0 END), 0),
+                         COALESCE(SUM(CASE WHEN status='rejeitado' THEN 1 ELSE 0 END), 0)
+                    FROM local_orders;
+                  """
+                : """
+                  SELECT COUNT(*),
+                         COALESCE(SUM(CASE WHEN status='rascunho' THEN 1 ELSE 0 END), 0),
+                         COALESCE(SUM(CASE WHEN status='pendente' THEN 1 ELSE 0 END), 0),
+                         COALESCE(SUM(CASE WHEN status='confirmado' THEN 1 ELSE 0 END), 0),
+                         COALESCE(SUM(CASE WHEN status='rejeitado' THEN 1 ELSE 0 END), 0)
+                    FROM local_orders
+                   WHERE id_emp = $emp;
+                  """;
+            if (!includeAllCompanies) cmd.Parameters.AddWithValue("$emp", idEmp);
+            using var r = cmd.ExecuteReader();
+            if (r.Read())
+            {
+                totalOrd = r.GetInt32(0);
+                rasc = r.GetInt32(1);
+                pend = r.GetInt32(2);
+                conf = r.GetInt32(3);
+                rej = r.GetInt32(4);
+            }
+        }
+
+        int totalAtt = 0, blocked = 0, confirmedAtt = 0, failedAtt = 0;
+        DateTime? lastAtt = null;
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = includeAllCompanies
+                ? """
+                  SELECT COUNT(*),
+                         COALESCE(SUM(CASE WHEN outcome='BLOCKED_SAFETY' THEN 1 ELSE 0 END), 0),
+                         COALESCE(SUM(CASE WHEN outcome IN ('CONFIRMED','DUPLICATE_RECONCILED') THEN 1 ELSE 0 END), 0),
+                         COALESCE(SUM(CASE WHEN outcome NOT IN ('BLOCKED_SAFETY','CONFIRMED','DUPLICATE_RECONCILED') THEN 1 ELSE 0 END), 0),
+                         MAX(attempted_at_utc)
+                    FROM integration_attempts;
+                  """
+                : """
+                  SELECT COUNT(*),
+                         COALESCE(SUM(CASE WHEN outcome='BLOCKED_SAFETY' THEN 1 ELSE 0 END), 0),
+                         COALESCE(SUM(CASE WHEN outcome IN ('CONFIRMED','DUPLICATE_RECONCILED') THEN 1 ELSE 0 END), 0),
+                         COALESCE(SUM(CASE WHEN outcome NOT IN ('BLOCKED_SAFETY','CONFIRMED','DUPLICATE_RECONCILED') THEN 1 ELSE 0 END), 0),
+                         MAX(attempted_at_utc)
+                    FROM integration_attempts
+                   WHERE id_emp = $emp;
+                  """;
+            if (!includeAllCompanies) cmd.Parameters.AddWithValue("$emp", idEmp);
+            using var r = cmd.ExecuteReader();
+            if (r.Read())
+            {
+                totalAtt = r.GetInt32(0);
+                blocked = r.GetInt32(1);
+                confirmedAtt = r.GetInt32(2);
+                failedAtt = r.GetInt32(3);
+                if (!r.IsDBNull(4))
+                    lastAtt = DateTime.Parse(r.GetString(4)).ToUniversalTime();
+            }
+        }
+
+        var endpointConfigured = !string.IsNullOrWhiteSpace(appOptions.NereusIntermediaryBaseUrl)
+            && !string.IsNullOrWhiteSpace(appOptions.NereusOrderPath);
+        var protocolStatus = !appOptions.ErpWriteEnabled
+            ? "BLOQUEADO_SEGURANCA (ERP_WRITE_ENABLED=false)"
+            : endpointConfigured
+                ? "CONFIGURADO_AGUARDANDO_HOMOLOGACAO"
+                : "PROTOCOLO_NATIVO_PENDENTE";
+
+        return new IntegrationMonitorSummaryDto(
+            ErpWriteEnabled: appOptions.ErpWriteEnabled,
+            NereusEndpointConfigured: endpointConfigured,
+            NereusIntermediaryBaseUrl: appOptions.NereusIntermediaryBaseUrl,
+            ProtocolStatus: protocolStatus,
+            TotalPedidosLocais: totalOrd,
+            Rascunhos: rasc,
+            Pendentes: pend,
+            Confirmados: conf,
+            Rejeitados: rej,
+            TotalTentativas: totalAtt,
+            TentativasBloqueadas: blocked,
+            TentativasConfirmadas: confirmedAtt,
+            TentativasFalhas: failedAtt,
+            UltimaTentativaUtc: lastAtt);
     }
 
     public void AddAudit(string username, string role, long idEmp, long idVen, string action, string resource, string details)

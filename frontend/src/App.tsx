@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Activity,
   LayoutDashboard,
   LogOut,
   Moon,
@@ -28,12 +29,13 @@ import { generateUuid } from '@/lib/utils';
 import { AdminConfigPage } from '@/pages/AdminConfigPage';
 import { ClientesPage } from '@/pages/ClientesPage';
 import { DashboardPage } from '@/pages/DashboardPage';
+import { IntegracoesMonitorPage } from '@/pages/IntegracoesMonitorPage';
 import { LoginPage } from '@/pages/LoginPage';
 import { ProdutosPage } from '@/pages/ProdutosPage';
 import { SincronizacaoPage } from '@/pages/SincronizacaoPage';
 import type { CartState, Cliente, FormaPagamento, LocalOrder, Produto, UserProfile } from '@/types/api';
 
-type TabKey = 'dashboard' | 'produtos' | 'clientes' | 'carrinho' | 'sincronizacao' | 'admin';
+type TabKey = 'dashboard' | 'produtos' | 'clientes' | 'carrinho' | 'sincronizacao' | 'monitor' | 'admin';
 
 function createEmptyCart(): CartState {
   return {
@@ -248,6 +250,7 @@ export default function App() {
     { key: 'clientes', label: 'Clientes', icon: Users },
     { key: 'carrinho', label: 'Carrinho', icon: ShoppingCart, mobileOnly: true },
     { key: 'sincronizacao', label: 'Fila / Sync', icon: RefreshCw },
+    { key: 'monitor', label: 'Monitor Nereus', icon: Activity, adminOnly: true },
     { key: 'admin', label: 'Config. ANSG', icon: Settings, adminOnly: true },
   ];
 
@@ -381,6 +384,7 @@ export default function App() {
             />
           )}
           {tab === 'sincronizacao' && <SincronizacaoPage isOnline={isOnline} />}
+          {tab === 'monitor' && isPrivileged && <IntegracoesMonitorPage />}
           {tab === 'admin' && isPrivileged && <AdminConfigPage />}
         </main>
       </div>

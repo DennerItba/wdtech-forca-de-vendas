@@ -262,3 +262,33 @@ public sealed record AuditLogDto(
     string Action,
     string Resource,
     string Details);
+
+public sealed record IntegrationAttemptDto(
+    long Id,
+    string OperationUuid,
+    long IdEmp,
+    long IdVen,
+    int AttemptsMade,
+    DateTime AttemptedAtUtc,
+    long DurationMs,
+    int? HttpStatusCode,
+    string Outcome,
+    string Code,
+    string? ErpPedidoId,
+    string Message);
+
+public sealed record IntegrationMonitorSummaryDto(
+    bool ErpWriteEnabled,
+    bool NereusEndpointConfigured,
+    string NereusIntermediaryBaseUrl,
+    string ProtocolStatus,
+    int TotalPedidosLocais,
+    int Rascunhos,
+    int Pendentes,
+    int Confirmados,
+    int Rejeitados,
+    int TotalTentativas,
+    int TentativasBloqueadas,
+    int TentativasConfirmadas,
+    int TentativasFalhas,
+    DateTime? UltimaTentativaUtc);

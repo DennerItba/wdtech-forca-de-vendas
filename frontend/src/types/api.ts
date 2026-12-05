@@ -233,3 +233,35 @@ export interface AuditLog {
   resource: string;
   details: string;
 }
+
+export interface IntegrationAttempt {
+  id: number;
+  operationUuid: string;
+  idEmp: number;
+  idVen: number;
+  attemptsMade: number;
+  attemptedAtUtc: string;
+  durationMs: number;
+  httpStatusCode?: number | null;
+  outcome: string;
+  code: string;
+  erpPedidoId?: string | null;
+  message: string;
+}
+
+export interface IntegrationMonitorSummary {
+  erpWriteEnabled: boolean;
+  nereusEndpointConfigured: boolean;
+  nereusIntermediaryBaseUrl: string;
+  protocolStatus: string;
+  totalPedidosLocais: number;
+  rascunhos: number;
+  pendentes: number;
+  confirmados: number;
+  rejeitados: number;
+  totalTentativas: number;
+  tentativasBloqueadas: number;
+  tentativasConfirmadas: number;
+  tentativasFalhas: number;
+  ultimaTentativaUtc?: string | null;
+}
