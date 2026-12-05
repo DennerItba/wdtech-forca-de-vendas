@@ -60,6 +60,16 @@ public sealed class LocalOperationalDb
                 updated_at_utc TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS nereus_datasnap_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                base_url TEXT NOT NULL,
+                order_path TEXT NOT NULL,
+                username TEXT NOT NULL,
+                password_enc TEXT NOT NULL,
+                auth_token_enc TEXT NOT NULL,
+                updated_at_utc TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS app_users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 username TEXT NOT NULL UNIQUE,
@@ -315,6 +325,75 @@ public sealed class LocalOperationalDb
         cmd.Parameters.AddWithValue("$e", req.EmpresaId);
         cmd.Parameters.AddWithValue("$ts", DateTime.UtcNow.ToString("O"));
         cmd.ExecuteNonQuery();
+    }
+
+    public NereusDataSnapConfig GetNereusDataSnapConfig()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT base_url, order_path, username, password_enc, auth_token_enc FROM nereus_datasnap_config WHERE id = 1;";
+        using var r = cmd.ExecuteReader();
+        if (!r.Read())
+        {
+            return new NereusDataSnapConfig
+            {
+                BaseUrl = _options.NereusIntermediaryBaseUrl,
+                OrderPath = _options.NereusOrderPath,
+                Username = _options.NereusDataSnapUsername,
+                Password = _options.NereusDataSnapPassword,
+                AuthToken = _options.NereusAuthToken
+            };
+        }
+
+        var passEnc = r.GetString(3);
+        var tokEnc = r.GetString(4);
+        return new NereusDataSnapConfig
+        {
+            BaseUrl = r.GetString(0),
+            OrderPath = r.GetString(1),
+            Username = r.GetString(2),
+            Password = string.IsNullOrEmpty(passEnc) ? string.Empty : _protector.Decrypt(passEnc),
+            AuthToken = string.IsNullOrEmpty(tokEnc) ? string.Empty : _protector.Decrypt(tokEnc)
+        };
+    }
+
+    public void SaveNereusDataSnapConfig(UpdateNereusConfigRequest req)
+    {
+        var current = GetNereusDataSnapConfig();
+        var effectivePass = string.IsNullOrEmpty(req.Password) ? current.Password : req.Password;
+        var effectiveToken = string.IsNullOrEmpty(req.AuthToken) ? current.AuthToken : req.AuthToken;
+        var effectivePath = string.IsNullOrWhiteSpace(req.OrderPath)
+            ? "/datasnap/rest/TDynamicServerModuleSession/CallMethodOnServerJSON"
+            : req.OrderPath.Trim();
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO nereus_datasnap_config (id, base_url, order_path, username, password_enc, auth_token_enc, updated_at_utc)
+            VALUES (1, $u, $p, $usr, $pw, $tk, $ts)
+            ON CONFLICT(id) DO UPDATE SET
+                base_url = excluded.base_url,
+                order_path = excluded.order_path,
+                username = excluded.username,
+                password_enc = excluded.password_enc,
+                auth_token_enc = excluded.auth_token_enc,
+                updated_at_utc = excluded.updated_at_utc;
+            """;
+        cmd.Parameters.AddWithValue("$u", req.BaseUrl.Trim());
+        cmd.Parameters.AddWithValue("$p", effectivePath);
+        cmd.Parameters.AddWithValue("$usr", (req.Username ?? string.Empty).Trim());
+        cmd.Parameters.AddWithValue("$pw", string.IsNullOrEmpty(effectivePass) ? string.Empty : _protector.Encrypt(effectivePass));
+        cmd.Parameters.AddWithValue("$tk", string.IsNullOrEmpty(effectiveToken) ? string.Empty : _protector.Encrypt(effectiveToken));
+        cmd.Parameters.AddWithValue("$ts", DateTime.UtcNow.ToString("O"));
+        cmd.ExecuteNonQuery();
+    }
+
+    public string? GetRawDataSnapPasswordCiphertext()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT password_enc FROM nereus_datasnap_config WHERE id = 1;";
+        return cmd.ExecuteScalar() as string;
     }
 
     public AppUserRecord? FindUserByUsername(string username)

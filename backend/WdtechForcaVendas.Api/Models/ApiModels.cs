@@ -299,6 +299,31 @@ public sealed record ReconcileOrderRequest(
     string? ErpPedidoId,
     string Motivo);
 
+public sealed class NereusDataSnapConfig
+{
+    public string BaseUrl { get; set; } = string.Empty;
+    public string OrderPath { get; set; } = "/datasnap/rest/TDynamicServerModuleSession/CallMethodOnServerJSON";
+    public string Username { get; set; } = string.Empty;
+    public string Password { get; set; } = string.Empty;
+    public string AuthToken { get; set; } = string.Empty;
+}
+
+public sealed record AdminNereusConfigViewDto(
+    string BaseUrl,
+    string OrderPath,
+    string Username,
+    bool HasPassword,
+    bool HasAuthToken,
+    bool ErpWriteEnabled,
+    bool EncryptedAtRest);
+
+public sealed record UpdateNereusConfigRequest(
+    string BaseUrl,
+    string? OrderPath,
+    string? Username,
+    string? Password,
+    string? AuthToken);
+
 public sealed record AdminSystemPanelDto(
     string ApiStatus,
     string AppVersion,

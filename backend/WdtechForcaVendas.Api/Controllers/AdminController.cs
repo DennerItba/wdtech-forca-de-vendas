@@ -60,6 +60,44 @@ public sealed class AdminController(
         return GetConfig();
     }
 
+    [HttpGet("nereus-config")]
+    public ActionResult<AdminNereusConfigViewDto> GetNereusConfig()
+    {
+        var cfg = localDb.GetNereusDataSnapConfig();
+        // Senha e token DataSnap NUNCA são retornados em texto simples
+        return Ok(new AdminNereusConfigViewDto(
+            cfg.BaseUrl,
+            cfg.OrderPath,
+            cfg.Username,
+            HasPassword: !string.IsNullOrEmpty(cfg.Password),
+            HasAuthToken: !string.IsNullOrEmpty(cfg.AuthToken),
+            ErpWriteEnabled: appOptions.ErpWriteEnabled,
+            EncryptedAtRest: true));
+    }
+
+    [HttpPut("nereus-config")]
+    [Authorize(Roles = "Admin")]
+    public ActionResult<AdminNereusConfigViewDto> SaveNereusConfig([FromBody] UpdateNereusConfigRequest req)
+    {
+        if (string.IsNullOrWhiteSpace(req.BaseUrl) || !Uri.TryCreate(req.BaseUrl.Trim(), UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return BadRequest(new { message = "URL base do serviço DataSnap anServer inválida." });
+        }
+
+        localDb.SaveNereusDataSnapConfig(req);
+        localDb.AddAudit(
+            User.Identity?.Name ?? "admin",
+            User.FindFirstValue(ClaimTypes.Role) ?? "Admin",
+            localDb.GetErpConfig().EmpresaId,
+            0,
+            "NEREUS_DATASNAP_CONFIG_UPDATED",
+            "admin/nereus-config",
+            $"BaseUrl={req.BaseUrl.Trim()}, Username={req.Username ?? ""}, EncryptedAtRest=AES-256-GCM");
+
+        return GetNereusConfig();
+    }
+
     [HttpPost("erp-config/testar")]
     public async Task<ActionResult<ErpDiagnosticsDto>> TestConnection(
         [FromBody] UpdateErpConfigRequest? req,

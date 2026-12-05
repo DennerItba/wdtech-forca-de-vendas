@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
 using WdtechForcaVendas.Api.Models;
 using WdtechForcaVendas.Api.Security;
 
@@ -235,5 +236,44 @@ public class SecurityAndIntegrationTests : IClassFixture<WebApplicationFactory<P
         limiter.Reset(key);
         var (allowed, _) = limiter.Check(key);
         Assert.True(allowed);
+    }
+
+    [Fact]
+    public async Task NereusDataSnapConfig_StoresPasswordEncryptedWithAesGcm_AndNeverReturnsPlaintext()
+    {
+        var client = _factory.CreateClient();
+        var loginResp = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest("admin", "Admin@2026"));
+        loginResp.EnsureSuccessStatusCode();
+        var auth = await loginResp.Content.ReadFromJsonAsync<LoginResponse>();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", auth!.Token);
+
+        const string secretPass = "DataSnap#SuperSecret2026!";
+        var putResp = await client.PutAsJsonAsync("/api/admin/nereus-config", new UpdateNereusConfigRequest(
+            BaseUrl: "http://127.0.0.1:8889",
+            OrderPath: "/datasnap/rest/TDynamicServerModuleSession/CallMethodOnServerJSON",
+            Username: "nereus_homolog",
+            Password: secretPass,
+            AuthToken: null));
+        putResp.EnsureSuccessStatusCode();
+        var body = await putResp.Content.ReadAsStringAsync();
+
+        // Resposta nunca deve expor a senha em texto simples
+        Assert.DoesNotContain(secretPass, body);
+        Assert.Contains("\"hasPassword\":true", body);
+        Assert.Contains("\"encryptedAtRest\":true", body);
+
+        // No banco SQLite local, o campo password_enc deve ser texto cifrado AES-256-GCM (diferente da senha)
+        using var scope = _factory.Services.CreateScope();
+        var localDb = scope.ServiceProvider.GetRequiredService<WdtechForcaVendas.Api.Data.LocalOperationalDb>();
+        var rawCipher = localDb.GetRawDataSnapPasswordCiphertext();
+        Assert.False(string.IsNullOrWhiteSpace(rawCipher));
+        Assert.NotEqual(secretPass, rawCipher);
+        Assert.DoesNotContain(secretPass, rawCipher);
+
+        // Decifragem em memória deve restaurar exatamente a credencial original
+        var resolved = localDb.GetNereusDataSnapConfig();
+        Assert.Equal("http://127.0.0.1:8889", resolved.BaseUrl);
+        Assert.Equal("nereus_homolog", resolved.Username);
+        Assert.Equal(secretPass, resolved.Password);
     }
 }

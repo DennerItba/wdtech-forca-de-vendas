@@ -5,6 +5,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using WdtechForcaVendas.Api.Configuration;
+using WdtechForcaVendas.Api.Data;
 using WdtechForcaVendas.Api.Models;
 
 namespace WdtechForcaVendas.Api.Integration;
@@ -38,7 +39,8 @@ public sealed class NereusIntegrationAdapter(
     AppOptions options,
     IHttpClientFactory httpClientFactory,
     IErpOrderConfirmationLookup confirmationLookup,
-    ILogger<NereusIntegrationAdapter> logger) : INereusIntegrationAdapter
+    ILogger<NereusIntegrationAdapter> logger,
+    LocalOperationalDb? localDb = null) : INereusIntegrationAdapter
 {
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
     private readonly object _sessionLock = new();
@@ -73,8 +75,17 @@ public sealed class NereusIntegrationAdapter(
                 PayloadJson: payloadJson);
         }
 
-        // 2. Validação do endereço do anServer DataSnap
-        if (string.IsNullOrWhiteSpace(options.NereusIntermediaryBaseUrl))
+        // 2. Validação do endereço e credenciais cifradas (AES-256-GCM) do anServer DataSnap
+        var dsCfg = localDb?.GetNereusDataSnapConfig() ?? new NereusDataSnapConfig
+        {
+            BaseUrl = options.NereusIntermediaryBaseUrl,
+            OrderPath = options.NereusOrderPath,
+            Username = options.NereusDataSnapUsername,
+            Password = options.NereusDataSnapPassword,
+            AuthToken = options.NereusAuthToken
+        };
+
+        if (string.IsNullOrWhiteSpace(dsCfg.BaseUrl))
         {
             sw.Stop();
             return new NereusIntegrationResult(
@@ -91,10 +102,10 @@ public sealed class NereusIntegrationAdapter(
                 PayloadJson: payloadJson);
         }
 
-        var path = string.IsNullOrWhiteSpace(options.NereusOrderPath)
+        var path = string.IsNullOrWhiteSpace(dsCfg.OrderPath)
             ? DataSnapProtocolMapper.DefaultCallMethodPath
-            : options.NereusOrderPath;
-        var targetUrl = $"{options.NereusIntermediaryBaseUrl.TrimEnd('/')}/{path.TrimStart('/')}";
+            : dsCfg.OrderPath;
+        var targetUrl = $"{dsCfg.BaseUrl.TrimEnd('/')}/{path.TrimStart('/')}";
         var maxRetries = Math.Clamp(options.NereusMaxRetries, 0, 4);
         var timeoutSec = Math.Clamp(options.NereusTimeoutSeconds, 2, 60);
 
@@ -112,7 +123,7 @@ public sealed class NereusIntegrationAdapter(
                 };
                 req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
                 req.Headers.Add("Idempotency-Key", order.OperationUuid);
-                AttachDataSnapAuthAndSession(req);
+                AttachDataSnapAuthAndSession(req, dsCfg);
 
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 cts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
@@ -336,17 +347,17 @@ public sealed class NereusIntegrationAdapter(
             PayloadJson: payloadJson);
     }
 
-    private void AttachDataSnapAuthAndSession(HttpRequestMessage req)
+    private void AttachDataSnapAuthAndSession(HttpRequestMessage req, NereusDataSnapConfig dsCfg)
     {
-        if (!string.IsNullOrWhiteSpace(options.NereusDataSnapUsername))
+        if (!string.IsNullOrWhiteSpace(dsCfg.Username))
         {
-            var creds = $"{options.NereusDataSnapUsername}:{options.NereusDataSnapPassword}";
+            var creds = $"{dsCfg.Username}:{dsCfg.Password}";
             var basic = Convert.ToBase64String(Encoding.UTF8.GetBytes(creds));
             req.Headers.Authorization = new AuthenticationHeaderValue("Basic", basic);
         }
-        else if (!string.IsNullOrWhiteSpace(options.NereusAuthToken))
+        else if (!string.IsNullOrWhiteSpace(dsCfg.AuthToken))
         {
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.NereusAuthToken);
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", dsCfg.AuthToken);
         }
 
         lock (_sessionLock)
