@@ -1,0 +1,141 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using WdtechForcaVendas.Api.Data;
+using WdtechForcaVendas.Api.Integration;
+using WdtechForcaVendas.Api.Models;
+
+namespace WdtechForcaVendas.Api.Controllers;
+
+[ApiController]
+[Route("api/pedidos")]
+[Authorize]
+public sealed class PedidosController(
+    LocalOperationalDb localDb,
+    AnsgReadOnlyRepository ansgRepo,
+    INereusIntegrationAdapter nereusAdapter) : ControllerBase
+{
+    private (long IdEmp, long IdVen, bool IsPrivileged, string Username, string Role) GetContext()
+    {
+        var cfg = localDb.GetErpConfig();
+        var idEmp = long.TryParse(User.FindFirstValue("id_emp"), out var e) && e > 0 ? e : cfg.EmpresaId;
+        var idVen = long.TryParse(User.FindFirstValue("id_ven"), out var v) ? v : 0;
+        var role = User.FindFirstValue(ClaimTypes.Role) ?? "Vendedor";
+        var username = User.Identity?.Name ?? "desconhecido";
+        return (idEmp, idVen, role is "Admin" or "Gerente", username, role);
+    }
+
+    [HttpPost("revalidar")]
+    public async Task<ActionResult<OrderRevalidationResultDto>> Revalidar(
+        [FromBody] CreateLocalOrderRequest request,
+        CancellationToken ct)
+    {
+        var (idEmp, _, _, _, _) = GetContext();
+        var result = await ansgRepo.RevalidateOrderAsync(idEmp, request, ct);
+        return Ok(result);
+    }
+
+    [HttpPost]
+    public async Task<ActionResult<object>> CriarOuAtualizar(
+        [FromBody] CreateLocalOrderRequest request,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(request.OperationUuid) || !Guid.TryParse(request.OperationUuid, out _))
+            return BadRequest(new { message = "OperationUuid (UUID v4) é obrigatório para idempotência." });
+
+        var (idEmp, idVen, _, username, role) = GetContext();
+        var revalidation = await ansgRepo.RevalidateOrderAsync(idEmp, request, ct);
+        var (order, wasDuplicate) = localDb.UpsertLocalOrder(request, idEmp, idVen, revalidation);
+
+        localDb.AddAudit(username, role, idEmp, idVen,
+            wasDuplicate ? "ORDER_DUPLICATE_PREVENTED" : "ORDER_SAVED_LOCAL",
+            $"pedido:{order.OperationUuid}",
+            $"Tipo={order.Tipo}, Status={order.Status}, Total={order.VrTotal:N2}, Cli={order.IdCli}");
+
+        return Ok(new { order, wasDuplicate });
+    }
+
+    [HttpGet]
+    public ActionResult<IReadOnlyList<LocalOrderDto>> Listar([FromQuery] string? status = null)
+    {
+        var (idEmp, idVen, isPriv, _, _) = GetContext();
+        return Ok(localDb.ListLocalOrders(idEmp, isPriv, idVen, status));
+    }
+
+    [HttpPost("{operationUuid}/sincronizar")]
+    public async Task<ActionResult<object>> TentarSincronizar(string operationUuid, CancellationToken ct)
+    {
+        var (idEmp, idVen, isPriv, username, role) = GetContext();
+        var order = localDb.GetLocalOrder(operationUuid, idEmp, isPriv, idVen);
+        if (order is null)
+            return NotFound(new { message = "Pedido local não encontrado para o escopo deste vendedor/empresa." });
+
+        // Revalida comercialmente antes de tentar envio
+        var revalReq = new CreateLocalOrderRequest(
+            order.OperationUuid,
+            order.IdCli,
+            order.ClienteNome,
+            order.Tipo,
+            order.IdPgto,
+            order.PgtoDescricao,
+            order.Parcelas,
+            order.Observacoes,
+            SalvarComoRascunho: false,
+            GerenteAprovador: null,
+            MotivoLiberacaoDesconto: null,
+            Itens: order.Itens);
+
+        var reval = await ansgRepo.RevalidateOrderAsync(idEmp, revalReq, ct);
+        if (!reval.IsValid)
+        {
+            const string msg = "Pedido rejeitado na revalidação comercial antes do envio ao ERP.";
+            localDb.UpdateOrderIntegrationState(order.OperationUuid, "rejeitado", null, msg, false, reval);
+            localDb.LogSyncError(order.OperationUuid, "COMMERCIAL_REVALIDATION_FAILED",
+                string.Join("; ", reval.Issues.Where(i => i.Severity == "ERROR").Select(i => i.Message)));
+            var rejected = localDb.GetLocalOrder(order.OperationUuid, idEmp, isPriv, idVen)!;
+            return UnprocessableEntity(new { order = rejected, integrated = false, message = msg });
+        }
+
+        // Aciona adaptador Nereus (respeita ERP_WRITE_ENABLED=false e NUNCA simula confirmação)
+        var integrationResult = await nereusAdapter.SendOrderAsync(order, ct);
+        if (!integrationResult.Accepted)
+        {
+            localDb.UpdateOrderIntegrationState(
+                order.OperationUuid,
+                "pendente",
+                null,
+                integrationResult.Message,
+                erpIntegrado: false,
+                revalidation: reval);
+
+            localDb.LogSyncError(order.OperationUuid, integrationResult.Code, integrationResult.Message);
+            localDb.AddAudit(username, role, idEmp, idVen, "SYNC_BLOCKED_OR_FAILED",
+                $"pedido:{order.OperationUuid}", $"{integrationResult.Code}: {integrationResult.Message}");
+
+            var pending = localDb.GetLocalOrder(order.OperationUuid, idEmp, isPriv, idVen)!;
+            return StatusCode(StatusCodes.Status423Locked, new
+            {
+                order = pending,
+                integrated = false,
+                blockedBySafetyFlag = integrationResult.BlockedBySafetyFlag,
+                code = integrationResult.Code,
+                message = integrationResult.Message
+            });
+        }
+
+        localDb.UpdateOrderIntegrationState(
+            order.OperationUuid,
+            "confirmado",
+            integrationResult.ErpPedidoId,
+            integrationResult.Message,
+            erpIntegrado: true,
+            revalidation: reval);
+
+        var confirmed = localDb.GetLocalOrder(order.OperationUuid, idEmp, isPriv, idVen)!;
+        return Ok(new { order = confirmed, integrated = true, message = integrationResult.Message });
+    }
+
+    [HttpGet("erros-sincronizacao")]
+    public ActionResult<IReadOnlyList<SyncErrorLogDto>> ListarErros([FromQuery] int limit = 50)
+        => Ok(localDb.ListSyncErrors(Math.Clamp(limit, 1, 200)));
+}

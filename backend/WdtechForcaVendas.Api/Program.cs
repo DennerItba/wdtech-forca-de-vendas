@@ -1,0 +1,189 @@
+using System.Text;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.IdentityModel.Tokens;
+using Microsoft.OpenApi.Models;
+using Serilog;
+using WdtechForcaVendas.Api.Configuration;
+using WdtechForcaVendas.Api.Data;
+using WdtechForcaVendas.Api.Integration;
+using WdtechForcaVendas.Api.Security;
+
+// Carrega .env.local na raiz do workspace (somente no servidor local; nunca enviado ao frontend ou Git)
+LoadDotEnvIfPresent();
+
+var builder = WebApplication.CreateBuilder(args);
+
+// Suporte nativo a Serviço Windows
+builder.Host.UseWindowsService(options =>
+{
+    options.ServiceName = "WDTECH Forca de Vendas API";
+});
+
+// Serilog estruturado (console + arquivo rotativo local)
+Log.Logger = new LoggerConfiguration()
+    .MinimumLevel.Information()
+    .Enrich.FromLogContext()
+    .WriteTo.Console()
+    .WriteTo.File(
+        path: Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "logs", "wdtech-api-.log"),
+        rollingInterval: RollingInterval.Day,
+        retainedFileCountLimit: 30)
+    .CreateLogger();
+
+builder.Host.UseSerilog();
+
+var appOptions = new AppOptions
+{
+    // Regra de segurança obrigatória: default FALSE até homologação com o Nereus
+    ErpWriteEnabled = string.Equals(
+        Environment.GetEnvironmentVariable("ERP_WRITE_ENABLED") ?? builder.Configuration["App:ErpWriteEnabled"],
+        "true",
+        StringComparison.OrdinalIgnoreCase),
+    LocalDatabasePath = Environment.GetEnvironmentVariable("WDTECH_LOCAL_DB")
+        ?? builder.Configuration["App:LocalDatabasePath"]
+        ?? Path.Combine(Directory.GetCurrentDirectory(), "local-data", "wdtech_local.db"),
+    JwtSecret = Environment.GetEnvironmentVariable("JWT_SECRET")
+        ?? builder.Configuration["App:JwtSecret"]
+        ?? "WDTECH_DEV_JWT_SECRET_CHANGE_IN_PRODUCTION_2026_32CHARS_MIN",
+    ConfigEncryptionKey = Environment.GetEnvironmentVariable("CONFIG_ENCRYPTION_KEY")
+        ?? builder.Configuration["App:ConfigEncryptionKey"]
+        ?? "WDTECH_DEV_AES256_KEY_CHANGE_IN_PRODUCTION_32B",
+    NereusIntermediaryBaseUrl = Environment.GetEnvironmentVariable("NEREUS_INTERMEDIARY_URL")
+        ?? builder.Configuration["App:NereusIntermediaryBaseUrl"]
+        ?? string.Empty
+};
+
+var initialErpConfig = new ErpConnectionConfig
+{
+    Host = Environment.GetEnvironmentVariable("PGHOST") ?? "localhost",
+    Port = int.TryParse(Environment.GetEnvironmentVariable("PGPORT"), out var port) ? port : 5432,
+    Database = Environment.GetEnvironmentVariable("PGDATABASE") ?? "ansg",
+    Username = Environment.GetEnvironmentVariable("PGUSER") ?? "postgres",
+    Password = Environment.GetEnvironmentVariable("PGPASSWORD") ?? string.Empty,
+    EmpresaId = long.TryParse(Environment.GetEnvironmentVariable("WDTECH_EMPRESA_ID"), out var emp) ? emp : 1
+};
+
+builder.Services.AddSingleton(appOptions);
+builder.Services.AddSingleton(initialErpConfig);
+builder.Services.AddSingleton(new CredentialProtector(appOptions.ConfigEncryptionKey));
+builder.Services.AddSingleton<JwtTokenService>();
+builder.Services.AddSingleton<LocalOperationalDb>();
+builder.Services.AddSingleton<AnsgReadOnlyRepository>();
+builder.Services.AddSingleton<INereusIntegrationAdapter, NereusIntegrationAdapter>();
+
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidateAudience = true,
+            ValidateLifetime = true,
+            ValidateIssuerSigningKey = true,
+            ValidIssuer = appOptions.JwtIssuer,
+            ValidAudience = appOptions.JwtAudience,
+            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(appOptions.JwtSecret))
+        };
+    });
+
+builder.Services.AddAuthorization();
+builder.Services.AddControllers();
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen(c =>
+{
+    c.SwaggerDoc("v1", new OpenApiInfo
+    {
+        Title = "WDTECH Força de Vendas API",
+        Version = "v1",
+        Description = "API local .NET 10 LTS integrada em modo somente leitura ao PostgreSQL ANSG (Nereus)."
+    });
+    c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+    {
+        Description = "Informe o token JWT no formato: Bearer {token}",
+        Name = "Authorization",
+        In = ParameterLocation.Header,
+        Type = SecuritySchemeType.ApiKey,
+        Scheme = "Bearer"
+    });
+    c.AddSecurityRequirement(new OpenApiSecurityRequirement
+    {
+        {
+            new OpenApiSecurityScheme
+            {
+                Reference = new OpenApiReference { Type = ReferenceType.SecurityScheme, Id = "Bearer" }
+            },
+            Array.Empty<string>()
+        }
+    });
+});
+
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("LocalFrontend", policy =>
+    {
+        policy.WithOrigins(
+                "http://localhost:5173",
+                "http://127.0.0.1:5173",
+                "http://localhost:4173",
+                "capacitor://localhost",
+                "https://localhost")
+            .AllowAnyHeader()
+            .AllowAnyMethod();
+    });
+});
+
+var app = builder.Build();
+
+app.UseSerilogRequestLogging();
+app.UseCors("LocalFrontend");
+
+app.UseSwagger();
+app.UseSwaggerUI(c =>
+{
+    c.SwaggerEndpoint("/swagger/v1/swagger.json", "WDTECH Força de Vendas API v1");
+    c.RoutePrefix = "swagger";
+});
+
+app.UseAuthentication();
+app.UseAuthorization();
+
+app.MapGet("/api/health", (AppOptions opts) => Results.Ok(new
+{
+    service = "WDTECH Força de Vendas API",
+    status = "healthy",
+    erpWriteEnabled = opts.ErpWriteEnabled,
+    timestampUtc = DateTime.UtcNow
+}));
+
+app.MapControllers();
+
+app.Run();
+
+static void LoadDotEnvIfPresent()
+{
+    var candidates = new[]
+    {
+        Path.Combine(Directory.GetCurrentDirectory(), ".env.local"),
+        Path.Combine(Directory.GetCurrentDirectory(), "..", ".env.local"),
+        Path.Combine(Directory.GetCurrentDirectory(), "..", "..", ".env.local")
+    };
+
+    foreach (var path in candidates)
+    {
+        if (!File.Exists(path)) continue;
+        foreach (var rawLine in File.ReadAllLines(path))
+        {
+            var line = rawLine.Trim();
+            if (string.IsNullOrEmpty(line) || line.StartsWith('#')) continue;
+            var idx = line.IndexOf('=');
+            if (idx <= 0) continue;
+            var key = line[..idx].Trim();
+            var value = line[(idx + 1)..].Trim();
+            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(key)))
+                Environment.SetEnvironmentVariable(key, value);
+        }
+        break;
+    }
+}
+
+public partial class Program;

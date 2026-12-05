@@ -1,0 +1,81 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using WdtechForcaVendas.Api.Data;
+using WdtechForcaVendas.Api.Models;
+
+namespace WdtechForcaVendas.Api.Controllers;
+
+[ApiController]
+[Route("api")]
+[Authorize]
+public sealed class CatalogoController(AnsgReadOnlyRepository ansgRepo, LocalOperationalDb localDb) : ControllerBase
+{
+    private (long IdEmp, long IdVen, bool IsPrivileged) GetScope()
+    {
+        var cfg = localDb.GetErpConfig();
+        var idEmp = long.TryParse(User.FindFirstValue("id_emp"), out var e) && e > 0 ? e : cfg.EmpresaId;
+        var idVen = long.TryParse(User.FindFirstValue("id_ven"), out var v) ? v : 0;
+        var role = User.FindFirstValue(ClaimTypes.Role) ?? "Vendedor";
+        return (idEmp, idVen, role is "Admin" or "Gerente");
+    }
+
+    [HttpGet("dashboard")]
+    public async Task<ActionResult<DashboardDto>> GetDashboard(CancellationToken ct)
+    {
+        var (idEmp, idVen, isPriv) = GetScope();
+        var (pending, rejected) = localDb.GetLocalOrderCounts(idEmp, isPriv, idVen);
+        var dto = await ansgRepo.GetDashboardAsync(idEmp, isPriv ? null : idVen, pending, rejected, ct);
+        return Ok(dto);
+    }
+
+    [HttpGet("empresas")]
+    public async Task<ActionResult<IReadOnlyList<EmpresaDto>>> GetEmpresas(CancellationToken ct)
+        => Ok(await ansgRepo.GetEmpresasAsync(ct));
+
+    [HttpGet("vendedores")]
+    public async Task<ActionResult<IReadOnlyList<VendedorDto>>> GetVendedores(CancellationToken ct)
+        => Ok(await ansgRepo.GetVendedoresAsync(ct));
+
+    [HttpGet("clientes")]
+    public async Task<ActionResult<PagedResult<ClienteDto>>> SearchClientes(
+        [FromQuery] string? q,
+        [FromQuery] bool onlyCarteira = false,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 25,
+        CancellationToken ct = default)
+    {
+        var (idEmp, idVen, isPriv) = GetScope();
+        var result = await ansgRepo.SearchClientesAsync(idEmp, isPriv && !onlyCarteira ? null : idVen, q, onlyCarteira, page, pageSize, ct);
+        return Ok(result);
+    }
+
+    [HttpGet("clientes/{idCli:long}/historico")]
+    public async Task<ActionResult<IReadOnlyList<ClienteHistoricoPedidoDto>>> GetClienteHistorico(
+        long idCli,
+        [FromQuery] int limit = 15,
+        CancellationToken ct = default)
+    {
+        var (idEmp, _, _) = GetScope();
+        return Ok(await ansgRepo.GetClienteHistoricoAsync(idEmp, idCli, limit, ct));
+    }
+
+    [HttpGet("produtos")]
+    public async Task<ActionResult<PagedResult<ProdutoDto>>> SearchProdutos(
+        [FromQuery] string? q,
+        [FromQuery] string? ean,
+        [FromQuery] bool onlyPromocao = false,
+        [FromQuery] bool onlyEmEstoque = false,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 24,
+        CancellationToken ct = default)
+    {
+        var (idEmp, _, _) = GetScope();
+        var result = await ansgRepo.SearchProdutosAsync(idEmp, q, ean, onlyPromocao, onlyEmEstoque, page, pageSize, ct);
+        return Ok(result);
+    }
+
+    [HttpGet("pagamentos")]
+    public async Task<ActionResult<IReadOnlyList<FormaPagamentoDto>>> GetPagamentos(CancellationToken ct)
+        => Ok(await ansgRepo.GetFormasPagamentoAsync(ct));
+}

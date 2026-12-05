@@ -1,0 +1,891 @@
+using System.Diagnostics;
+using Npgsql;
+using NpgsqlTypes;
+using WdtechForcaVendas.Api.Configuration;
+using WdtechForcaVendas.Api.Models;
+
+namespace WdtechForcaVendas.Api.Data;
+
+/// <summary>
+/// Repositório estritamente SOMENTE LEITURA para o banco PostgreSQL ANSG (Nereus).
+/// Todas as conexões abrem transação READ ONLY e utilizam exclusivamente consultas SQL parametrizadas
+/// baseadas nos campos reais identificados nos relatórios locais do ANSG.
+/// </summary>
+public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOptions appOptions)
+{
+    private static void AddNullableText(NpgsqlCommand cmd, string name, string? value)
+        => cmd.Parameters.Add(name, NpgsqlDbType.Text).Value = (object?)value ?? DBNull.Value;
+
+    private static void AddNullableBigInt(NpgsqlCommand cmd, string name, long? value)
+        => cmd.Parameters.Add(name, NpgsqlDbType.Bigint).Value = (object?)value ?? DBNull.Value;
+
+    private string BuildConnectionString(ErpConnectionConfig? overrideConfig = null)
+    {
+        var cfg = overrideConfig ?? localDb.GetErpConfig();
+        var builder = new NpgsqlConnectionStringBuilder
+        {
+            Host = cfg.Host,
+            Port = cfg.Port,
+            Database = cfg.Database,
+            Username = cfg.Username,
+            Password = cfg.Password,
+            Timeout = 8,
+            CommandTimeout = 20,
+            ApplicationName = "WDTECH_ForcaVendas_ReadOnly"
+        };
+        return builder.ConnectionString;
+    }
+
+    private async Task<(NpgsqlConnection Conn, NpgsqlTransaction Tx)> OpenReadOnlyAsync(
+        CancellationToken ct,
+        ErpConnectionConfig? overrideConfig = null)
+    {
+        var conn = new NpgsqlConnection(BuildConnectionString(overrideConfig));
+        await conn.OpenAsync(ct);
+
+        await using (var roCmd = new NpgsqlCommand("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY;", conn))
+        {
+            await roCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        var tx = await conn.BeginTransactionAsync(ct);
+        return (conn, tx);
+    }
+
+    public async Task<ErpDiagnosticsDto> GetDiagnosticsAsync(CancellationToken ct, ErpConnectionConfig? overrideConfig = null)
+    {
+        var cfg = overrideConfig ?? localDb.GetErpConfig();
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            await using var conn = new NpgsqlConnection(BuildConnectionString(cfg));
+            await conn.OpenAsync(ct);
+            await using (var roCmd = new NpgsqlCommand("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY;", conn))
+                await roCmd.ExecuteNonQueryAsync(ct);
+            await using var tx = await conn.BeginTransactionAsync(ct);
+
+            string? pgVersion;
+            await using (var cmd = new NpgsqlCommand("SELECT version();", conn, tx))
+                pgVersion = Convert.ToString(await cmd.ExecuteScalarAsync(ct));
+
+            long empresas = 0, clientes = 0, vendedores = 0, produtos = 0, pgtos = 0, pedidos = 0;
+            const string countsSql = """
+                SELECT
+                    (SELECT COUNT(*) FROM public.cg_emp WHERE ativo = 'SIM'),
+                    (SELECT COUNT(*) FROM public.fn_pes WHERE COALESCE(vendedor, 'NAO') <> 'SIM'),
+                    (SELECT COUNT(*) FROM public.fn_pes WHERE vendedor = 'SIM'),
+                    (SELECT COUNT(*) FROM public.eq_prod_com WHERE id_emp = @idEmp),
+                    (SELECT COUNT(*) FROM public.fn_pgto WHERE ativo = 'SIM'),
+                    (SELECT COUNT(*) FROM public.vnd_pedido WHERE id_emp = @idEmp);
+                """;
+            await using (var cmd = new NpgsqlCommand(countsSql, conn, tx))
+            {
+                cmd.Parameters.AddWithValue("@idEmp", cfg.EmpresaId);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                if (await r.ReadAsync(ct))
+                {
+                    empresas = r.GetInt64(0);
+                    clientes = r.GetInt64(1);
+                    vendedores = r.GetInt64(2);
+                    produtos = r.GetInt64(3);
+                    pgtos = r.GetInt64(4);
+                    pedidos = r.GetInt64(5);
+                }
+            }
+
+            await tx.CommitAsync(ct);
+            sw.Stop();
+
+            return new ErpDiagnosticsDto(
+                Connected: true,
+                LatencyMs: sw.ElapsedMilliseconds,
+                PostgresVersion: pgVersion,
+                ReadOnlyEnforced: true,
+                ErpWriteEnabled: appOptions.ErpWriteEnabled,
+                EmpresasAtivas: empresas,
+                ClientesTotal: clientes,
+                VendedoresAtivos: vendedores,
+                ProdutosEmpresa: produtos,
+                FormasPagamentoAtivas: pgtos,
+                PedidosHistorico: pedidos,
+                ErrorMessage: null);
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            return new ErpDiagnosticsDto(
+                Connected: false,
+                LatencyMs: sw.ElapsedMilliseconds,
+                PostgresVersion: null,
+                ReadOnlyEnforced: true,
+                ErpWriteEnabled: appOptions.ErpWriteEnabled,
+                EmpresasAtivas: 0,
+                ClientesTotal: 0,
+                VendedoresAtivos: 0,
+                ProdutosEmpresa: 0,
+                FormasPagamentoAtivas: 0,
+                PedidosHistorico: 0,
+                ErrorMessage: ex.Message);
+        }
+    }
+
+    public async Task<IReadOnlyList<EmpresaDto>> GetEmpresasAsync(CancellationToken ct)
+    {
+        var (conn, tx) = await OpenReadOnlyAsync(ct);
+        await using var _c = conn;
+        await using var _t = tx;
+
+        const string sql = """
+            SELECT id_emp, COALESCE(razao, ''), COALESCE(fantasia, ''), cnpj,
+                   TRIM(BOTH ' ' FROM COALESCE(endereco, '') || ' ' || COALESCE(nro_endereco, '')),
+                   bairro, fone1
+              FROM public.cg_emp
+             WHERE ativo = 'SIM'
+             ORDER BY id_emp;
+            """;
+
+        var list = new List<EmpresaDto>();
+        await using (var cmd = new NpgsqlCommand(sql, conn, tx))
+        await using (var r = await cmd.ExecuteReaderAsync(ct))
+        {
+            while (await r.ReadAsync(ct))
+            {
+                list.Add(new EmpresaDto(
+                    r.GetInt64(0),
+                    r.GetString(1),
+                    r.GetString(2),
+                    r.IsDBNull(3) ? null : r.GetString(3),
+                    r.IsDBNull(4) ? null : r.GetString(4),
+                    r.IsDBNull(5) ? null : r.GetString(5),
+                    r.IsDBNull(6) ? null : r.GetString(6)));
+            }
+        }
+        await tx.CommitAsync(ct);
+        return list;
+    }
+
+    public async Task<IReadOnlyList<VendedorDto>> GetVendedoresAsync(CancellationToken ct)
+    {
+        var (conn, tx) = await OpenReadOnlyAsync(ct);
+        await using var _c = conn;
+        await using var _t = tx;
+
+        const string sql = """
+            SELECT id_pes, COALESCE(razao, ''), fantasia, email
+              FROM public.fn_pes
+             WHERE vendedor = 'SIM'
+             ORDER BY razao
+             LIMIT 200;
+            """;
+
+        var list = new List<VendedorDto>();
+        await using (var cmd = new NpgsqlCommand(sql, conn, tx))
+        await using (var r = await cmd.ExecuteReaderAsync(ct))
+        {
+            while (await r.ReadAsync(ct))
+            {
+                list.Add(new VendedorDto(
+                    r.GetInt64(0),
+                    r.GetString(1),
+                    r.IsDBNull(2) ? null : r.GetString(2),
+                    r.IsDBNull(3) ? null : r.GetString(3)));
+            }
+        }
+        await tx.CommitAsync(ct);
+        return list;
+    }
+
+    public async Task<DashboardDto> GetDashboardAsync(
+        long idEmp,
+        long? idVenFilter,
+        int pendingLocal,
+        int rejectedLocal,
+        CancellationToken ct)
+    {
+        try
+        {
+            var (conn, tx) = await OpenReadOnlyAsync(ct);
+            await using var _c = conn;
+            await using var _t = tx;
+
+            const string salesSql = """
+                SELECT
+                    COALESCE(SUM(CASE WHEN dt_venda = CURRENT_DATE THEN vr_total ELSE 0 END), 0) AS vendas_dia,
+                    COUNT(CASE WHEN dt_venda = CURRENT_DATE THEN 1 END) AS pedidos_dia,
+                    COALESCE(SUM(CASE WHEN date_trunc('month', dt_venda) = date_trunc('month', CURRENT_DATE) THEN vr_total ELSE 0 END), 0) AS vendas_mes,
+                    COUNT(CASE WHEN date_trunc('month', dt_venda) = date_trunc('month', CURRENT_DATE) THEN 1 END) AS pedidos_mes
+                FROM public.vnd_pedido
+                WHERE id_emp = @idEmp
+                  AND COALESCE(cnc, 'NAO') = 'NAO'
+                  AND status IN ('ABERTO', 'FECHADO')
+                  AND (@idVen IS NULL OR id_ven = @idVen);
+                """;
+
+            decimal vendasDia = 0, vendasMes = 0;
+            int pedidosDia = 0, pedidosMes = 0;
+            await using (var cmd = new NpgsqlCommand(salesSql, conn, tx))
+            {
+                cmd.Parameters.AddWithValue("@idEmp", idEmp);
+                AddNullableBigInt(cmd, "@idVen", idVenFilter);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                if (await r.ReadAsync(ct))
+                {
+                    vendasDia = r.GetDecimal(0);
+                    pedidosDia = Convert.ToInt32(r.GetInt64(1));
+                    vendasMes = r.GetDecimal(2);
+                    pedidosMes = Convert.ToInt32(r.GetInt64(3));
+                }
+            }
+
+            const string metaSql = """
+                SELECT COALESCE(SUM(mf.valor), 0)
+                  FROM public.vnd_metas_funcionario mf
+                  INNER JOIN public.vnd_metas m ON m.id_metas = mf.id_metas
+                 WHERE COALESCE(m.ativo, 'SIM') = 'SIM'
+                   AND CURRENT_DATE BETWEEN m.dt_inicial AND m.dt_final
+                   AND (@idVen IS NULL OR mf.id_pes = @idVen);
+                """;
+            decimal metaMes = 0;
+            await using (var cmd = new NpgsqlCommand(metaSql, conn, tx))
+            {
+                AddNullableBigInt(cmd, "@idVen", idVenFilter);
+                var scalar = await cmd.ExecuteScalarAsync(ct);
+                if (scalar is not null && scalar != DBNull.Value)
+                    metaMes = Convert.ToDecimal(scalar);
+            }
+
+            const string comissaoSql = """
+                SELECT COALESCE(SUM(pp.vr_total * COALESCE(pp.per_comissao_ven, pp.per_comissao, 0) / 100.0), 0)
+                  FROM public.vnd_pedido_prod pp
+                  INNER JOIN public.vnd_pedido p
+                          ON p.id_pedido = pp.id_pedido AND p.id_emp = pp.id_emp AND p.id_pdv = pp.id_pdv
+                 WHERE p.id_emp = @idEmp
+                   AND COALESCE(p.cnc, 'NAO') = 'NAO'
+                   AND COALESCE(pp.cnc, 'NAO') = 'NAO'
+                   AND p.status IN ('ABERTO', 'FECHADO')
+                   AND date_trunc('month', p.dt_venda) = date_trunc('month', CURRENT_DATE)
+                   AND (@idVen IS NULL OR p.id_ven = @idVen);
+                """;
+            decimal comissaoMes = 0;
+            await using (var cmd = new NpgsqlCommand(comissaoSql, conn, tx))
+            {
+                cmd.Parameters.AddWithValue("@idEmp", idEmp);
+                AddNullableBigInt(cmd, "@idVen", idVenFilter);
+                var scalar = await cmd.ExecuteScalarAsync(ct);
+                if (scalar is not null && scalar != DBNull.Value)
+                    comissaoMes = Math.Round(Convert.ToDecimal(scalar), 2);
+            }
+
+            const string seriesSql = """
+                SELECT dt_venda, COALESCE(SUM(vr_total), 0) AS total, COUNT(*) AS qtde
+                  FROM public.vnd_pedido
+                 WHERE id_emp = @idEmp
+                   AND COALESCE(cnc, 'NAO') = 'NAO'
+                   AND status IN ('ABERTO', 'FECHADO')
+                   AND (@idVen IS NULL OR id_ven = @idVen)
+                 GROUP BY dt_venda
+                 ORDER BY dt_venda DESC
+                 LIMIT 7;
+                """;
+            var points = new List<DailySalesPointDto>();
+            await using (var cmd = new NpgsqlCommand(seriesSql, conn, tx))
+            {
+                cmd.Parameters.AddWithValue("@idEmp", idEmp);
+                AddNullableBigInt(cmd, "@idVen", idVenFilter);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                while (await r.ReadAsync(ct))
+                {
+                    var d = DateOnly.FromDateTime(r.GetDateTime(0));
+                    points.Add(new DailySalesPointDto(d.ToString("dd/MM"), r.GetDecimal(1), Convert.ToInt32(r.GetInt64(2))));
+                }
+            }
+            points.Reverse();
+            await tx.CommitAsync(ct);
+
+            var pctMeta = metaMes > 0 ? Math.Round((vendasMes / metaMes) * 100m, 1) : 0m;
+            var ticketMedio = pedidosMes > 0 ? Math.Round(vendasMes / pedidosMes, 2) : 0m;
+
+            return new DashboardDto(
+                VendasDia: vendasDia,
+                PedidosDia: pedidosDia,
+                VendasMes: vendasMes,
+                PedidosMes: pedidosMes,
+                MetaMes: metaMes,
+                PercentualMeta: pctMeta,
+                ComissaoEstimadaMes: comissaoMes,
+                PedidosPendentesLocais: pendingLocal,
+                PedidosRejeitadosLocais: rejectedLocal,
+                TicketMedioMes: ticketMedio,
+                NereusConectado: true,
+                ErpWriteEnabled: appOptions.ErpWriteEnabled,
+                ModoIntegracao: appOptions.ErpWriteEnabled ? "HOMOLOGADO" : "SOMENTE_LEITURA_LOCAL",
+                SerieUltimos7Dias: points);
+        }
+        catch
+        {
+            return new DashboardDto(
+                VendasDia: 0,
+                PedidosDia: 0,
+                VendasMes: 0,
+                PedidosMes: 0,
+                MetaMes: 0,
+                PercentualMeta: 0,
+                ComissaoEstimadaMes: 0,
+                PedidosPendentesLocais: pendingLocal,
+                PedidosRejeitadosLocais: rejectedLocal,
+                TicketMedioMes: 0,
+                NereusConectado: false,
+                ErpWriteEnabled: appOptions.ErpWriteEnabled,
+                ModoIntegracao: "OFFLINE_OU_DESCONECTADO",
+                SerieUltimos7Dias: []);
+        }
+    }
+
+    public async Task<PagedResult<ClienteDto>> SearchClientesAsync(
+        long idEmp,
+        long? idVenFilter,
+        string? query,
+        bool onlyCarteira,
+        int page,
+        int pageSize,
+        CancellationToken ct)
+    {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 100);
+        var offset = (page - 1) * pageSize;
+        var q = string.IsNullOrWhiteSpace(query) ? null : query.Trim();
+        var qLike = q is null ? null : $"%{q}%";
+        var qDigits = q is null ? null : new string(q.Where(char.IsDigit).ToArray());
+        var qDigitsLike = string.IsNullOrEmpty(qDigits) ? null : $"%{qDigits}%";
+
+        var (conn, tx) = await OpenReadOnlyAsync(ct);
+        await using var _c = conn;
+        await using var _t = tx;
+
+        const string whereClause = """
+            WHERE COALESCE(p.vendedor, 'NAO') <> 'SIM'
+              AND (
+                    @q IS NULL
+                    OR p.razao ILIKE @qLike
+                    OR COALESCE(p.fantasia, '') ILIKE @qLike
+                    OR CAST(p.id_pes AS TEXT) = @q
+                    OR COALESCE(p.cod_auxiliar, '') ILIKE @qLike
+                    OR (@qDigitsLike IS NOT NULL AND (
+                        regexp_replace(COALESCE(p.cpf, ''), '\D', '', 'g') LIKE @qDigitsLike
+                        OR regexp_replace(COALESCE(p.cnpj, ''), '\D', '', 'g') LIKE @qDigitsLike
+                    ))
+                  )
+              AND (NOT @onlyCarteira OR (@idVen IS NOT NULL AND f.id_pes_ven = @idVen))
+            """;
+
+        var countSql = $"""
+            SELECT COUNT(*)
+              FROM public.fn_pes p
+              LEFT JOIN LATERAL (
+                  SELECT id_pes_ven FROM public.fn_pes_fin
+                   WHERE id_pes = p.id_pes AND id_emp = @idEmp
+                   LIMIT 1
+              ) f ON TRUE
+            {whereClause};
+            """;
+
+        long total;
+        await using (var countCmd = new NpgsqlCommand(countSql, conn, tx))
+        {
+            countCmd.Parameters.AddWithValue("@idEmp", idEmp);
+            AddNullableText(countCmd, "@q", q);
+            AddNullableText(countCmd, "@qLike", qLike);
+            AddNullableText(countCmd, "@qDigitsLike", qDigitsLike);
+            countCmd.Parameters.AddWithValue("@onlyCarteira", onlyCarteira);
+            AddNullableBigInt(countCmd, "@idVen", idVenFilter);
+            total = Convert.ToInt64(await countCmd.ExecuteScalarAsync(ct));
+        }
+
+        var dataSql = $"""
+            SELECT
+                p.id_pes,
+                COALESCE(p.razao, ''),
+                p.fantasia,
+                p.cpf,
+                p.cnpj,
+                p.tipo_fj,
+                p.cod_auxiliar,
+                p.email,
+                p.id_tipo_prc,
+                f.id_pes_ven,
+                COALESCE(f.vr_credito_conv, 0),
+                COALESCE(f.vr_credito_chq, 0),
+                COALESCE(f.crediario_liberado, 'NAO') = 'SIM',
+                f.qtde_max_parcelas_cv,
+                f.vr_min_parcelas_cv,
+                f.id_motivo_bloqueio_cli IS NOT NULL,
+                TRIM(BOTH ' ' FROM COALESCE(e.n_endereco, '') || ' ' || COALESCE(e.n_nro_endereco, '')),
+                e.n_bairro,
+                e.n_cep,
+                e.n_fone,
+                e.n_celular,
+                TRIM(BOTH ' ' FROM COALESCE(e.e_endereco, '') || ' ' || COALESCE(e.e_nro_endereco, '')),
+                p.obs_v
+            FROM public.fn_pes p
+            LEFT JOIN LATERAL (
+                SELECT id_pes_ven, vr_credito_conv, vr_credito_chq, crediario_liberado,
+                       qtde_max_parcelas_cv, vr_min_parcelas_cv, id_motivo_bloqueio_cli
+                  FROM public.fn_pes_fin
+                 WHERE id_pes = p.id_pes AND id_emp = @idEmp
+                 LIMIT 1
+            ) f ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT n_endereco, n_nro_endereco, n_bairro, n_cep, n_fone, n_celular,
+                       e_endereco, e_nro_endereco
+                  FROM public.fn_pes_end
+                 WHERE id_pes = p.id_pes
+                 LIMIT 1
+            ) e ON TRUE
+            {whereClause}
+            ORDER BY p.razao
+            LIMIT @limit OFFSET @offset;
+            """;
+
+        var items = new List<ClienteDto>();
+        await using (var cmd = new NpgsqlCommand(dataSql, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@idEmp", idEmp);
+            AddNullableText(cmd, "@q", q);
+            AddNullableText(cmd, "@qLike", qLike);
+            AddNullableText(cmd, "@qDigitsLike", qDigitsLike);
+            cmd.Parameters.AddWithValue("@onlyCarteira", onlyCarteira);
+            AddNullableBigInt(cmd, "@idVen", idVenFilter);
+            cmd.Parameters.AddWithValue("@limit", pageSize);
+            cmd.Parameters.AddWithValue("@offset", offset);
+
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                items.Add(new ClienteDto(
+                    IdCli: r.GetInt64(0),
+                    Razao: r.GetString(1),
+                    Fantasia: r.IsDBNull(2) ? null : r.GetString(2),
+                    Cpf: r.IsDBNull(3) ? null : r.GetString(3),
+                    Cnpj: r.IsDBNull(4) ? null : r.GetString(4),
+                    TipoFj: r.IsDBNull(5) ? null : r.GetString(5),
+                    CodAuxiliar: r.IsDBNull(6) ? null : r.GetString(6),
+                    Email: r.IsDBNull(7) ? null : r.GetString(7),
+                    IdTipoPrc: r.IsDBNull(8) ? null : r.GetInt64(8),
+                    IdVendedorCarteira: r.IsDBNull(9) ? null : r.GetInt64(9),
+                    LimiteCreditoConvenio: r.GetDecimal(10),
+                    LimiteCreditoCheque: r.GetDecimal(11),
+                    CrediarioLiberado: r.GetBoolean(12),
+                    MaxParcelas: r.IsDBNull(13) ? null : r.GetInt64(13),
+                    ValorMinParcela: r.IsDBNull(14) ? null : r.GetDecimal(14),
+                    Bloqueado: r.GetBoolean(15),
+                    Endereco: r.IsDBNull(16) ? null : r.GetString(16),
+                    Bairro: r.IsDBNull(17) ? null : r.GetString(17),
+                    Cep: r.IsDBNull(18) ? null : r.GetString(18),
+                    Telefone: r.IsDBNull(19) ? null : r.GetString(19),
+                    Celular: r.IsDBNull(20) ? null : r.GetString(20),
+                    EnderecoEntrega: r.IsDBNull(21) ? null : r.GetString(21),
+                    Obs: r.IsDBNull(22) ? null : r.GetString(22)));
+            }
+        }
+
+        await tx.CommitAsync(ct);
+        return new PagedResult<ClienteDto>(items, page, pageSize, total);
+    }
+
+    public async Task<IReadOnlyList<ClienteHistoricoPedidoDto>> GetClienteHistoricoAsync(long idEmp, long idCli, int limit, CancellationToken ct)
+    {
+        var (conn, tx) = await OpenReadOnlyAsync(ct);
+        await using var _c = conn;
+        await using var _t = tx;
+
+        const string sql = """
+            SELECT id_pedido, nro_pedido, dt_venda, vr_total, vr_desconto, status, tipo
+              FROM public.vnd_pedido
+             WHERE id_emp = @idEmp
+               AND id_cli = @idCli
+               AND COALESCE(cnc, 'NAO') = 'NAO'
+             ORDER BY dt_venda DESC, hr_venda DESC
+             LIMIT @limit;
+            """;
+
+        var list = new List<ClienteHistoricoPedidoDto>();
+        await using (var cmd = new NpgsqlCommand(sql, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@idEmp", idEmp);
+            cmd.Parameters.AddWithValue("@idCli", idCli);
+            cmd.Parameters.AddWithValue("@limit", Math.Clamp(limit, 1, 50));
+
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                list.Add(new ClienteHistoricoPedidoDto(
+                    r.GetString(0),
+                    r.GetString(1),
+                    DateOnly.FromDateTime(r.GetDateTime(2)),
+                    r.GetDecimal(3),
+                    r.GetDecimal(4),
+                    r.GetString(5),
+                    r.GetString(6)));
+            }
+        }
+
+        await tx.CommitAsync(ct);
+        return list;
+    }
+
+    public async Task<PagedResult<ProdutoDto>> SearchProdutosAsync(
+        long idEmp,
+        string? query,
+        string? ean,
+        bool onlyPromocao,
+        bool onlyEmEstoque,
+        int page,
+        int pageSize,
+        CancellationToken ct)
+    {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 100);
+        var offset = (page - 1) * pageSize;
+        var q = string.IsNullOrWhiteSpace(query) ? null : query.Trim();
+        var qLike = q is null ? null : $"%{q}%";
+        var eanClean = string.IsNullOrWhiteSpace(ean) ? null : ean.Trim();
+
+        var (conn, tx) = await OpenReadOnlyAsync(ct);
+        await using var _c = conn;
+        await using var _t = tx;
+
+        const string baseJoins = """
+            FROM public.eq_prod pr
+            INNER JOIN public.eq_prod_com pc ON pc.id_prod = pr.id_prod AND pc.id_emp = @idEmp
+            LEFT JOIN public.tb_unid u ON u.id_unid = pr.id_unid_v
+            LEFT JOIN LATERAL (
+                SELECT ean13
+                  FROM public.eq_prod_ean
+                 WHERE id_prod = pr.id_prod
+                 ORDER BY id_prod_ean
+                 LIMIT 1
+            ) ean ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT COALESCE(SUM(qtde), 0) AS estoque_total,
+                       COALESCE(MAX(qtde_minima), 0) AS estoque_min
+                  FROM public.eq_prod_qtde
+                 WHERE id_prod = pr.id_prod AND id_emp = @idEmp
+            ) est ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT prc.vr_venda AS preco_atacado
+                  FROM public.eq_prod_com_prc prc
+                  INNER JOIN public.tb_tipo_prc tp ON tp.id_tipo_prc = prc.id_tipo_prc
+                 WHERE prc.id_prod_com = pc.id_prod_com
+                   AND COALESCE(prc.ativo, 'SIM') = 'SIM'
+                   AND COALESCE(tp.ativo, 'SIM') = 'SIM'
+                   AND prc.vr_venda > 0
+                 ORDER BY CASE WHEN tp.descricao ILIKE '%ATAC%' THEN 0 ELSE 1 END, prc.vr_venda ASC
+                 LIMIT 1
+            ) atac ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT pm.descricao AS promo_desc,
+                       CASE
+                           WHEN COALESCE(pm.vr_promocao, 0) > 0 THEN pm.vr_promocao
+                           WHEN COALESCE(pm.per_promocao, 0) > 0 THEN ROUND(pc.vr_venda_atual * (1 - pm.per_promocao / 100.0), 2)
+                           ELSE NULL
+                       END AS promo_preco
+                  FROM public.eq_promo_prod pp
+                  INNER JOIN public.eq_promo pm ON pm.id_promo = pp.id_promo
+                 WHERE pp.id_prod = pr.id_prod
+                   AND COALESCE(pp.ativo, 'SIM') = 'SIM'
+                   AND COALESCE(pm.ativo, 'SIM') = 'SIM'
+                   AND CURRENT_DATE BETWEEN pm.dt_inicial AND pm.dt_final
+                 ORDER BY promo_preco ASC NULLS LAST
+                 LIMIT 1
+            ) promo ON TRUE
+            WHERE pc.vr_venda_atual > 0
+              AND (
+                    @ean IS NULL
+                    OR EXISTS (SELECT 1 FROM public.eq_prod_ean e2 WHERE e2.id_prod = pr.id_prod AND e2.ean13 = @ean)
+                  )
+              AND (
+                    @q IS NULL
+                    OR pr.descricao ILIKE @qLike
+                    OR COALESCE(pr.descricaor, '') ILIKE @qLike
+                    OR COALESCE(pr.cd_auxiliar, '') ILIKE @qLike
+                    OR COALESCE(pr.cd_referencia, '') ILIKE @qLike
+                    OR CAST(pr.id_prod AS TEXT) = @q
+                    OR EXISTS (SELECT 1 FROM public.eq_prod_ean e3 WHERE e3.id_prod = pr.id_prod AND e3.ean13 ILIKE @qLike)
+                  )
+              AND (NOT @onlyPromocao OR promo.promo_preco IS NOT NULL)
+              AND (NOT @onlyEmEstoque OR COALESCE(est.estoque_total, 0) > 0)
+            """;
+
+        var countSql = $"SELECT COUNT(*) {baseJoins};";
+        long total;
+        await using (var countCmd = new NpgsqlCommand(countSql, conn, tx))
+        {
+            countCmd.Parameters.AddWithValue("@idEmp", idEmp);
+            AddNullableText(countCmd, "@q", q);
+            AddNullableText(countCmd, "@qLike", qLike);
+            AddNullableText(countCmd, "@ean", eanClean);
+            countCmd.Parameters.AddWithValue("@onlyPromocao", onlyPromocao);
+            countCmd.Parameters.AddWithValue("@onlyEmEstoque", onlyEmEstoque);
+            total = Convert.ToInt64(await countCmd.ExecuteScalarAsync(ct));
+        }
+
+        var dataSql = $"""
+            SELECT
+                pr.id_prod,
+                COALESCE(pr.descricao, ''),
+                pr.descricaor,
+                pr.cd_auxiliar,
+                pr.cd_referencia,
+                ean.ean13,
+                COALESCE(u.sigla, 'UN'),
+                COALESCE(u.fracionaria, 0) > 0,
+                COALESCE(pc.vr_venda_atual, 0),
+                atac.preco_atacado,
+                pc.vr_venda_pmc,
+                promo.promo_preco,
+                promo.promo_desc,
+                COALESCE(est.estoque_total, 0),
+                COALESCE(est.estoque_min, 0),
+                COALESCE(pc.per_desc_padrao, 0),
+                COALESCE(pc.per_desc_maximo, 0)
+            {baseJoins}
+            ORDER BY pr.descricao
+            LIMIT @limit OFFSET @offset;
+            """;
+
+        var items = new List<ProdutoDto>();
+        await using (var cmd = new NpgsqlCommand(dataSql, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@idEmp", idEmp);
+            AddNullableText(cmd, "@q", q);
+            AddNullableText(cmd, "@qLike", qLike);
+            AddNullableText(cmd, "@ean", eanClean);
+            cmd.Parameters.AddWithValue("@onlyPromocao", onlyPromocao);
+            cmd.Parameters.AddWithValue("@onlyEmEstoque", onlyEmEstoque);
+            cmd.Parameters.AddWithValue("@limit", pageSize);
+            cmd.Parameters.AddWithValue("@offset", offset);
+
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                decimal? promoPreco = r.IsDBNull(11) ? null : r.GetDecimal(11);
+                items.Add(new ProdutoDto(
+                    IdProd: r.GetInt64(0),
+                    Descricao: r.GetString(1),
+                    DescricaoResumida: r.IsDBNull(2) ? null : r.GetString(2),
+                    CdAuxiliar: r.IsDBNull(3) ? null : r.GetString(3),
+                    CdReferencia: r.IsDBNull(4) ? null : r.GetString(4),
+                    Ean13: r.IsDBNull(5) ? null : r.GetString(5),
+                    Unidade: r.GetString(6),
+                    Fracionario: r.GetBoolean(7),
+                    PrecoVarejo: r.GetDecimal(8),
+                    PrecoAtacado: r.IsDBNull(9) ? null : r.GetDecimal(9),
+                    PrecoPmc: r.IsDBNull(10) ? null : r.GetDecimal(10),
+                    PrecoPromocional: promoPreco,
+                    PromocaoDescricao: r.IsDBNull(12) ? null : r.GetString(12),
+                    EstoqueDisponivel: r.GetDecimal(13),
+                    EstoqueMinimo: r.GetDecimal(14),
+                    DescontoPadraoPct: r.GetDecimal(15),
+                    DescontoMaximoPct: r.GetDecimal(16),
+                    EmPromocao: promoPreco.HasValue));
+            }
+        }
+
+        await tx.CommitAsync(ct);
+        return new PagedResult<ProdutoDto>(items, page, pageSize, total);
+    }
+
+    public async Task<IReadOnlyList<FormaPagamentoDto>> GetFormasPagamentoAsync(CancellationToken ct)
+    {
+        var (conn, tx) = await OpenReadOnlyAsync(ct);
+        await using var _c = conn;
+        await using var _t = tx;
+
+        const string sql = """
+            SELECT
+                id_pgto,
+                COALESCE(descricao, ''),
+                tipo,
+                COALESCE(parcela_qtde, 1),
+                COALESCE(parcela_qtde_default, 1),
+                COALESCE(parcela_dias, 0),
+                COALESCE(parcela_intervalo, 30),
+                COALESCE(per_acrescimo, 0),
+                COALESCE(per_desconto, 0),
+                COALESCE(per_desconto_maximo, 0),
+                COALESCE(per_comissao, 0),
+                COALESCE(vr_min_parcela, 0)
+            FROM public.fn_pgto
+            WHERE ativo = 'SIM'
+            ORDER BY descricao;
+            """;
+
+        var list = new List<FormaPagamentoDto>();
+        await using (var cmd = new NpgsqlCommand(sql, conn, tx))
+        await using (var r = await cmd.ExecuteReaderAsync(ct))
+        {
+            while (await r.ReadAsync(ct))
+            {
+                list.Add(new FormaPagamentoDto(
+                    r.GetInt64(0),
+                    r.GetString(1),
+                    r.IsDBNull(2) ? null : r.GetString(2),
+                    Math.Max(1, r.GetInt64(3)),
+                    Math.Max(1, r.GetInt64(4)),
+                    r.GetInt64(5),
+                    r.GetInt64(6),
+                    r.GetDecimal(7),
+                    r.GetDecimal(8),
+                    r.GetDecimal(9),
+                    r.GetDecimal(10),
+                    r.GetDecimal(11)));
+            }
+        }
+        await tx.CommitAsync(ct);
+        return list;
+    }
+
+    public async Task<OrderRevalidationResultDto> RevalidateOrderAsync(
+        long idEmp,
+        CreateLocalOrderRequest req,
+        CancellationToken ct)
+    {
+        var issues = new List<OrderValidationIssueDto>();
+        var requiresManager = false;
+        decimal subtotal = 0m;
+        decimal descontoTotal = 0m;
+
+        if (req.Itens.Count == 0)
+        {
+            issues.Add(new OrderValidationIssueDto("ERROR", "EMPTY_ITEMS", "O pedido deve conter ao menos um produto."));
+            return new OrderRevalidationResultDto(false, false, 0, 0, 0, issues);
+        }
+
+        try
+        {
+            var (conn, tx) = await OpenReadOnlyAsync(ct);
+            await using var _c = conn;
+            await using var _t = tx;
+
+            const string cliSql = """
+                SELECT p.id_pes, f.id_motivo_bloqueio_cli, COALESCE(f.vr_credito_conv, 0), COALESCE(f.crediario_liberado, 'NAO')
+                  FROM public.fn_pes p
+                  LEFT JOIN public.fn_pes_fin f ON f.id_pes = p.id_pes AND f.id_emp = @idEmp
+                 WHERE p.id_pes = @idCli
+                 LIMIT 1;
+                """;
+            decimal? limiteCredito = null;
+            await using (var cmd = new NpgsqlCommand(cliSql, conn, tx))
+            {
+                cmd.Parameters.AddWithValue("@idEmp", idEmp);
+                cmd.Parameters.AddWithValue("@idCli", req.IdCli);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                if (!await r.ReadAsync(ct))
+                {
+                    issues.Add(new OrderValidationIssueDto("ERROR", "CLIENT_NOT_FOUND", $"Cliente #{req.IdCli} não encontrado no ANSG."));
+                }
+                else
+                {
+                    if (!r.IsDBNull(1))
+                        issues.Add(new OrderValidationIssueDto("ERROR", "CLIENT_BLOCKED", "Cliente possui bloqueio financeiro/comercial no ANSG."));
+                    limiteCredito = r.GetDecimal(2);
+                }
+            }
+
+            const string prodSql = """
+                SELECT pc.vr_venda_atual,
+                       COALESCE(pc.per_desc_maximo, 0),
+                       COALESCE((SELECT SUM(q.qtde) FROM public.eq_prod_qtde q WHERE q.id_prod = pc.id_prod AND q.id_emp = pc.id_emp), 0)
+                  FROM public.eq_prod_com pc
+                 WHERE pc.id_prod = @idProd AND pc.id_emp = @idEmp
+                 LIMIT 1;
+                """;
+
+            foreach (var item in req.Itens)
+            {
+                if (item.Quantidade <= 0)
+                {
+                    issues.Add(new OrderValidationIssueDto("ERROR", "INVALID_QTY", $"Quantidade inválida para o produto {item.Descricao}.", item.IdProd));
+                    continue;
+                }
+
+                await using var cmd = new NpgsqlCommand(prodSql, conn, tx);
+                cmd.Parameters.AddWithValue("@idProd", item.IdProd);
+                cmd.Parameters.AddWithValue("@idEmp", idEmp);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+
+                var precoEfetivo = item.PrecoUnitario;
+                var maxDesc = item.DescontoMaximoPermitidoPct;
+
+                if (!await r.ReadAsync(ct))
+                {
+                    issues.Add(new OrderValidationIssueDto("ERROR", "PRODUCT_NOT_FOUND", $"Produto #{item.IdProd} não comercializado nesta empresa.", item.IdProd));
+                }
+                else
+                {
+                    var precoAtual = r.GetDecimal(0);
+                    maxDesc = r.GetDecimal(1);
+                    var estoque = r.GetDecimal(2);
+
+                    if (!item.UsaAtacado && Math.Abs(precoAtual - item.PrecoUnitario) > 0.01m)
+                    {
+                        issues.Add(new OrderValidationIssueDto("WARNING", "PRICE_UPDATED",
+                            $"Preço de {item.Descricao} atualizado no ERP (de R$ {item.PrecoUnitario:N2} para R$ {precoAtual:N2}).", item.IdProd));
+                        precoEfetivo = precoAtual;
+                    }
+
+                    if (estoque < item.Quantidade)
+                    {
+                        issues.Add(new OrderValidationIssueDto("ERROR", "INSUFFICIENT_STOCK",
+                            $"Estoque insuficiente para {item.Descricao}: disponível {estoque:N2}, solicitado {item.Quantidade:N2}.", item.IdProd));
+                    }
+
+                    if (item.DescontoPct > maxDesc)
+                    {
+                        requiresManager = true;
+                        if (string.IsNullOrWhiteSpace(req.GerenteAprovador))
+                        {
+                            issues.Add(new OrderValidationIssueDto("ERROR", "DISCOUNT_LIMIT_EXCEEDED",
+                                $"Desconto de {item.DescontoPct:N2}% excede o máximo permitido ({maxDesc:N2}%) para {item.Descricao}. Requer liberação gerencial.", item.IdProd));
+                        }
+                        else
+                        {
+                            issues.Add(new OrderValidationIssueDto("WARNING", "DISCOUNT_MANAGER_OVERRIDE",
+                                $"Desconto de {item.DescontoPct:N2}% aprovado por {req.GerenteAprovador}.", item.IdProd));
+                        }
+                    }
+                }
+
+                var bruto = Math.Round(precoEfetivo * item.Quantidade, 2);
+                var desc = Math.Round(bruto * (item.DescontoPct / 100m), 2);
+                subtotal += bruto;
+                descontoTotal += desc;
+            }
+
+            var totalLiquido = Math.Max(0m, subtotal - descontoTotal);
+            if (limiteCredito.HasValue && limiteCredito.Value > 0 && totalLiquido > limiteCredito.Value)
+            {
+                issues.Add(new OrderValidationIssueDto("WARNING", "CREDIT_LIMIT_WARNING",
+                    $"Valor do pedido (R$ {totalLiquido:N2}) supera o limite de crédito convênio cadastrado (R$ {limiteCredito.Value:N2})."));
+            }
+
+            await tx.CommitAsync(ct);
+
+            var isValid = !issues.Any(i => i.Severity == "ERROR");
+            return new OrderRevalidationResultDto(isValid, requiresManager, subtotal, descontoTotal, totalLiquido, issues);
+        }
+        catch (Exception ex)
+        {
+            foreach (var item in req.Itens)
+            {
+                var bruto = Math.Round(item.PrecoUnitario * item.Quantidade, 2);
+                var desc = Math.Round(bruto * (item.DescontoPct / 100m), 2);
+                subtotal += bruto;
+                descontoTotal += desc;
+            }
+            issues.Add(new OrderValidationIssueDto("WARNING", "ERP_OFFLINE_REVALIDATION",
+                $"Não foi possível revalidar em tempo real no ANSG ({ex.Message}). Pedido mantido na fila local para revalidação posterior."));
+            return new OrderRevalidationResultDto(true, requiresManager, subtotal, descontoTotal, Math.Max(0m, subtotal - descontoTotal), issues);
+        }
+    }
+}

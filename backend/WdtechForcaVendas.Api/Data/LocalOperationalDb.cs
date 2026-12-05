@@ -1,0 +1,553 @@
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using WdtechForcaVendas.Api.Configuration;
+using WdtechForcaVendas.Api.Models;
+using WdtechForcaVendas.Api.Security;
+
+namespace WdtechForcaVendas.Api.Data;
+
+public sealed class LocalOperationalDb
+{
+    private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
+    private readonly string _connectionString;
+    private readonly CredentialProtector _protector;
+    private readonly ErpConnectionConfig _initialEnvConfig;
+
+    public LocalOperationalDb(AppOptions options, CredentialProtector protector, ErpConnectionConfig initialEnvConfig)
+    {
+        _protector = protector;
+        _initialEnvConfig = initialEnvConfig;
+
+        var fullPath = Path.GetFullPath(options.LocalDatabasePath);
+        var dir = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+            Directory.CreateDirectory(dir);
+
+        _connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = fullPath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Cache = SqliteCacheMode.Shared
+        }.ToString();
+
+        InitializeSchema();
+    }
+
+    private SqliteConnection OpenConnection()
+    {
+        var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        return conn;
+    }
+
+    private void InitializeSchema()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            PRAGMA journal_mode = WAL;
+
+            CREATE TABLE IF NOT EXISTS erp_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                host TEXT NOT NULL,
+                port INTEGER NOT NULL,
+                database_name TEXT NOT NULL,
+                username TEXT NOT NULL,
+                password_enc TEXT NOT NULL,
+                empresa_id INTEGER NOT NULL,
+                updated_at_utc TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS app_users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                nome TEXT NOT NULL,
+                role TEXT NOT NULL,
+                id_ven INTEGER NOT NULL,
+                id_emp INTEGER NOT NULL,
+                ativo INTEGER NOT NULL DEFAULT 1
+            );
+
+            CREATE TABLE IF NOT EXISTS local_orders (
+                operation_uuid TEXT PRIMARY KEY,
+                id_emp INTEGER NOT NULL,
+                id_ven INTEGER NOT NULL,
+                id_cli INTEGER NOT NULL,
+                cliente_nome TEXT NOT NULL,
+                tipo TEXT NOT NULL,
+                status TEXT NOT NULL,
+                id_pgto INTEGER NULL,
+                pgto_descricao TEXT NULL,
+                parcelas INTEGER NOT NULL DEFAULT 1,
+                observacoes TEXT NULL,
+                subtotal REAL NOT NULL,
+                vr_desconto REAL NOT NULL,
+                per_desconto REAL NOT NULL,
+                vr_total REAL NOT NULL,
+                items_json TEXT NOT NULL,
+                revalidation_json TEXT NULL,
+                erp_pedido_id TEXT NULL,
+                erp_mensagem TEXT NULL,
+                erp_integrado INTEGER NOT NULL DEFAULT 0,
+                created_at_utc TEXT NOT NULL,
+                updated_at_utc TEXT NOT NULL,
+                synced_at_utc TEXT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_local_orders_emp_ven ON local_orders(id_emp, id_ven, status);
+
+            CREATE TABLE IF NOT EXISTS sync_error_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                operation_uuid TEXT NOT NULL,
+                attempted_at_utc TEXT NOT NULL,
+                error_code TEXT NOT NULL,
+                error_message TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp_utc TEXT NOT NULL,
+                username TEXT NOT NULL,
+                role TEXT NOT NULL,
+                id_emp INTEGER NOT NULL,
+                id_ven INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                resource TEXT NOT NULL,
+                details TEXT NOT NULL
+            );
+            """;
+        cmd.ExecuteNonQuery();
+
+        SeedDefaultUsers(conn);
+        SeedInitialErpConfig(conn);
+    }
+
+    private void SeedDefaultUsers(SqliteConnection conn)
+    {
+        using var check = conn.CreateCommand();
+        check.CommandText = "SELECT COUNT(1) FROM app_users;";
+        var count = Convert.ToInt64(check.ExecuteScalar());
+        if (count > 0) return;
+
+        var seeds = new[]
+        {
+            ("admin", "Admin@2026", "Administrador WDTECH", "Admin", 1L, _initialEnvConfig.EmpresaId),
+            ("gerente", "Gerente@2026", "Gerente Comercial", "Gerente", 1L, _initialEnvConfig.EmpresaId),
+            ("vendedor", "Vendas@2026", "Vendedor Externo", "Vendedor", 1L, _initialEnvConfig.EmpresaId),
+        };
+
+        foreach (var (username, pass, nome, role, idVen, idEmp) in seeds)
+        {
+            using var ins = conn.CreateCommand();
+            ins.CommandText = """
+                INSERT INTO app_users (username, password_hash, nome, role, id_ven, id_emp, ativo)
+                VALUES ($u, $p, $n, $r, $v, $e, 1);
+                """;
+            ins.Parameters.AddWithValue("$u", username);
+            ins.Parameters.AddWithValue("$p", CredentialProtector.HashPassword(pass));
+            ins.Parameters.AddWithValue("$n", nome);
+            ins.Parameters.AddWithValue("$r", role);
+            ins.Parameters.AddWithValue("$v", idVen);
+            ins.Parameters.AddWithValue("$e", idEmp);
+            ins.ExecuteNonQuery();
+        }
+    }
+
+    private void SeedInitialErpConfig(SqliteConnection conn)
+    {
+        using var check = conn.CreateCommand();
+        check.CommandText = "SELECT COUNT(1) FROM erp_config WHERE id = 1;";
+        var count = Convert.ToInt64(check.ExecuteScalar());
+        if (count > 0) return;
+
+        using var ins = conn.CreateCommand();
+        ins.CommandText = """
+            INSERT INTO erp_config (id, host, port, database_name, username, password_enc, empresa_id, updated_at_utc)
+            VALUES (1, $h, $p, $d, $u, $pw, $e, $ts);
+            """;
+        ins.Parameters.AddWithValue("$h", _initialEnvConfig.Host);
+        ins.Parameters.AddWithValue("$p", _initialEnvConfig.Port);
+        ins.Parameters.AddWithValue("$d", _initialEnvConfig.Database);
+        ins.Parameters.AddWithValue("$u", _initialEnvConfig.Username);
+        ins.Parameters.AddWithValue("$pw", _protector.Encrypt(_initialEnvConfig.Password));
+        ins.Parameters.AddWithValue("$e", _initialEnvConfig.EmpresaId);
+        ins.Parameters.AddWithValue("$ts", DateTime.UtcNow.ToString("O"));
+        ins.ExecuteNonQuery();
+    }
+
+    public ErpConnectionConfig GetErpConfig()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT host, port, database_name, username, password_enc, empresa_id FROM erp_config WHERE id = 1;";
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read())
+            return _initialEnvConfig;
+
+        return new ErpConnectionConfig
+        {
+            Host = reader.GetString(0),
+            Port = reader.GetInt32(1),
+            Database = reader.GetString(2),
+            Username = reader.GetString(3),
+            Password = _protector.Decrypt(reader.GetString(4)),
+            EmpresaId = reader.GetInt64(5)
+        };
+    }
+
+    public void SaveErpConfig(UpdateErpConfigRequest req)
+    {
+        var current = GetErpConfig();
+        var effectivePassword = string.IsNullOrEmpty(req.Password) ? current.Password : req.Password;
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE erp_config
+               SET host = $h,
+                   port = $p,
+                   database_name = $d,
+                   username = $u,
+                   password_enc = $pw,
+                   empresa_id = $e,
+                   updated_at_utc = $ts
+             WHERE id = 1;
+            """;
+        cmd.Parameters.AddWithValue("$h", req.Host.Trim());
+        cmd.Parameters.AddWithValue("$p", req.Port);
+        cmd.Parameters.AddWithValue("$d", req.Database.Trim());
+        cmd.Parameters.AddWithValue("$u", req.Username.Trim());
+        cmd.Parameters.AddWithValue("$pw", _protector.Encrypt(effectivePassword));
+        cmd.Parameters.AddWithValue("$e", req.EmpresaId);
+        cmd.Parameters.AddWithValue("$ts", DateTime.UtcNow.ToString("O"));
+        cmd.ExecuteNonQuery();
+    }
+
+    public AppUserRecord? FindUserByUsername(string username)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, username, password_hash, nome, role, id_ven, id_emp, ativo
+              FROM app_users
+             WHERE lower(username) = lower($u) AND ativo = 1;
+            """;
+        cmd.Parameters.AddWithValue("$u", username.Trim());
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+
+        return new AppUserRecord(
+            r.GetInt64(0),
+            r.GetString(1),
+            r.GetString(2),
+            r.GetString(3),
+            r.GetString(4),
+            r.GetInt64(5),
+            r.GetInt64(6),
+            r.GetInt32(7) == 1);
+    }
+
+    public (LocalOrderDto Order, bool WasDuplicate) UpsertLocalOrder(
+        CreateLocalOrderRequest req,
+        long idEmp,
+        long idVen,
+        OrderRevalidationResultDto revalidation)
+    {
+        var existing = GetLocalOrder(req.OperationUuid, idEmp, isPrivileged: true, idVen: idVen);
+        if (existing is not null && !req.SalvarComoRascunho && existing.Status != "rascunho")
+        {
+            // Idempotency protection: same OperationUuid already submitted
+            return (existing, true);
+        }
+
+        var now = DateTime.UtcNow;
+        var subtotal = revalidation.SubtotalRecalculado;
+        var vrDesconto = revalidation.DescontoTotal;
+        var vrTotal = revalidation.TotalRecalculado;
+        var perDesconto = subtotal > 0 ? Math.Round((vrDesconto / subtotal) * 100m, 2) : 0m;
+        var status = req.SalvarComoRascunho
+            ? "rascunho"
+            : (revalidation.IsValid ? "pendente" : "rejeitado");
+
+        var itemsJson = JsonSerializer.Serialize(req.Itens, JsonOpts);
+        var revalJson = JsonSerializer.Serialize(revalidation, JsonOpts);
+        var erpMsg = status == "pendente"
+            ? "Pedido validado localmente e enfileirado. Escrita no ERP Nereus bloqueada até homologação (ERP_WRITE_ENABLED=false)."
+            : status == "rejeitado"
+                ? "Rejeitado na revalidação comercial local."
+                : "Rascunho salvo localmente.";
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO local_orders (
+                operation_uuid, id_emp, id_ven, id_cli, cliente_nome, tipo, status,
+                id_pgto, pgto_descricao, parcelas, observacoes,
+                subtotal, vr_desconto, per_desconto, vr_total,
+                items_json, revalidation_json, erp_pedido_id, erp_mensagem, erp_integrado,
+                created_at_utc, updated_at_utc, synced_at_utc
+            ) VALUES (
+                $uuid, $emp, $ven, $cli, $clinome, $tipo, $status,
+                $pgto, $pgtodesc, $parc, $obs,
+                $sub, $desc, $pdesc, $tot,
+                $items, $reval, NULL, $msg, 0,
+                $now, $now, NULL
+            )
+            ON CONFLICT(operation_uuid) DO UPDATE SET
+                id_cli = excluded.id_cli,
+                cliente_nome = excluded.cliente_nome,
+                tipo = excluded.tipo,
+                status = excluded.status,
+                id_pgto = excluded.id_pgto,
+                pgto_descricao = excluded.pgto_descricao,
+                parcelas = excluded.parcelas,
+                observacoes = excluded.observacoes,
+                subtotal = excluded.subtotal,
+                vr_desconto = excluded.vr_desconto,
+                per_desconto = excluded.per_desconto,
+                vr_total = excluded.vr_total,
+                items_json = excluded.items_json,
+                revalidation_json = excluded.revalidation_json,
+                erp_mensagem = excluded.erp_mensagem,
+                updated_at_utc = excluded.updated_at_utc;
+            """;
+        cmd.Parameters.AddWithValue("$uuid", req.OperationUuid.Trim());
+        cmd.Parameters.AddWithValue("$emp", idEmp);
+        cmd.Parameters.AddWithValue("$ven", idVen);
+        cmd.Parameters.AddWithValue("$cli", req.IdCli);
+        cmd.Parameters.AddWithValue("$clinome", req.ClienteNome);
+        cmd.Parameters.AddWithValue("$tipo", string.IsNullOrWhiteSpace(req.Tipo) ? "PEDIDO" : req.Tipo.ToUpperInvariant());
+        cmd.Parameters.AddWithValue("$status", status);
+        cmd.Parameters.AddWithValue("$pgto", (object?)req.IdPgto ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$pgtodesc", (object?)req.PgtoDescricao ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$parc", Math.Max(1, req.Parcelas));
+        cmd.Parameters.AddWithValue("$obs", (object?)req.Observacoes ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$sub", (double)subtotal);
+        cmd.Parameters.AddWithValue("$desc", (double)vrDesconto);
+        cmd.Parameters.AddWithValue("$pdesc", (double)perDesconto);
+        cmd.Parameters.AddWithValue("$tot", (double)vrTotal);
+        cmd.Parameters.AddWithValue("$items", itemsJson);
+        cmd.Parameters.AddWithValue("$reval", revalJson);
+        cmd.Parameters.AddWithValue("$msg", erpMsg);
+        cmd.Parameters.AddWithValue("$now", now.ToString("O"));
+        cmd.ExecuteNonQuery();
+
+        var saved = GetLocalOrder(req.OperationUuid, idEmp, true, idVen)!;
+        return (saved, false);
+    }
+
+    public LocalOrderDto? GetLocalOrder(string operationUuid, long idEmp, bool isPrivileged, long idVen)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = isPrivileged
+            ? "SELECT * FROM local_orders WHERE operation_uuid = $uuid AND id_emp = $emp;"
+            : "SELECT * FROM local_orders WHERE operation_uuid = $uuid AND id_emp = $emp AND id_ven = $ven;";
+        cmd.Parameters.AddWithValue("$uuid", operationUuid);
+        cmd.Parameters.AddWithValue("$emp", idEmp);
+        if (!isPrivileged) cmd.Parameters.AddWithValue("$ven", idVen);
+
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? ReadOrder(r) : null;
+    }
+
+    public IReadOnlyList<LocalOrderDto> ListLocalOrders(long idEmp, bool isPrivileged, long idVen, string? status = null)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        var sql = "SELECT * FROM local_orders WHERE id_emp = $emp";
+        if (!isPrivileged) sql += " AND id_ven = $ven";
+        if (!string.IsNullOrWhiteSpace(status)) sql += " AND status = $status";
+        sql += " ORDER BY updated_at_utc DESC LIMIT 200;";
+
+        cmd.CommandText = sql;
+        cmd.Parameters.AddWithValue("$emp", idEmp);
+        if (!isPrivileged) cmd.Parameters.AddWithValue("$ven", idVen);
+        if (!string.IsNullOrWhiteSpace(status)) cmd.Parameters.AddWithValue("$status", status);
+
+        var list = new List<LocalOrderDto>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) list.Add(ReadOrder(r));
+        return list;
+    }
+
+    public (int PendingCount, int RejectedCount) GetLocalOrderCounts(long idEmp, bool isPrivileged, long idVen)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = isPrivileged
+            ? """
+              SELECT
+                SUM(CASE WHEN status = 'pendente' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN status = 'rejeitado' THEN 1 ELSE 0 END)
+              FROM local_orders WHERE id_emp = $emp;
+              """
+            : """
+              SELECT
+                SUM(CASE WHEN status = 'pendente' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN status = 'rejeitado' THEN 1 ELSE 0 END)
+              FROM local_orders WHERE id_emp = $emp AND id_ven = $ven;
+              """;
+        cmd.Parameters.AddWithValue("$emp", idEmp);
+        if (!isPrivileged) cmd.Parameters.AddWithValue("$ven", idVen);
+
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return (0, 0);
+        return (
+            r.IsDBNull(0) ? 0 : r.GetInt32(0),
+            r.IsDBNull(1) ? 0 : r.GetInt32(1));
+    }
+
+    public void UpdateOrderIntegrationState(
+        string operationUuid,
+        string status,
+        string? erpPedidoId,
+        string erpMensagem,
+        bool erpIntegrado,
+        OrderRevalidationResultDto? revalidation = null)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE local_orders
+               SET status = $st,
+                   erp_pedido_id = COALESCE($erpid, erp_pedido_id),
+                   erp_mensagem = $msg,
+                   erp_integrado = $int,
+                   revalidation_json = COALESCE($reval, revalidation_json),
+                   updated_at_utc = $now,
+                   synced_at_utc = CASE WHEN $int = 1 THEN $now ELSE synced_at_utc END
+             WHERE operation_uuid = $uuid;
+            """;
+        cmd.Parameters.AddWithValue("$st", status);
+        cmd.Parameters.AddWithValue("$erpid", (object?)erpPedidoId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$msg", erpMensagem);
+        cmd.Parameters.AddWithValue("$int", erpIntegrado ? 1 : 0);
+        cmd.Parameters.AddWithValue("$reval", revalidation is null ? DBNull.Value : JsonSerializer.Serialize(revalidation, JsonOpts));
+        cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        cmd.Parameters.AddWithValue("$uuid", operationUuid);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void LogSyncError(string operationUuid, string errorCode, string errorMessage)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO sync_error_log (operation_uuid, attempted_at_utc, error_code, error_message)
+            VALUES ($uuid, $ts, $code, $msg);
+            """;
+        cmd.Parameters.AddWithValue("$uuid", operationUuid);
+        cmd.Parameters.AddWithValue("$ts", DateTime.UtcNow.ToString("O"));
+        cmd.Parameters.AddWithValue("$code", errorCode);
+        cmd.Parameters.AddWithValue("$msg", errorMessage);
+        cmd.ExecuteNonQuery();
+    }
+
+    public IReadOnlyList<SyncErrorLogDto> ListSyncErrors(int limit = 50)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, operation_uuid, attempted_at_utc, error_code, error_message
+              FROM sync_error_log
+             ORDER BY id DESC
+             LIMIT $lim;
+            """;
+        cmd.Parameters.AddWithValue("$lim", limit);
+        var list = new List<SyncErrorLogDto>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(new SyncErrorLogDto(
+                r.GetInt64(0),
+                r.GetString(1),
+                DateTime.Parse(r.GetString(2)).ToUniversalTime(),
+                r.GetString(3),
+                r.GetString(4)));
+        }
+        return list;
+    }
+
+    public void AddAudit(string username, string role, long idEmp, long idVen, string action, string resource, string details)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO audit_log (timestamp_utc, username, role, id_emp, id_ven, action, resource, details)
+            VALUES ($ts, $u, $r, $emp, $ven, $act, $res, $det);
+            """;
+        cmd.Parameters.AddWithValue("$ts", DateTime.UtcNow.ToString("O"));
+        cmd.Parameters.AddWithValue("$u", username);
+        cmd.Parameters.AddWithValue("$r", role);
+        cmd.Parameters.AddWithValue("$emp", idEmp);
+        cmd.Parameters.AddWithValue("$ven", idVen);
+        cmd.Parameters.AddWithValue("$act", action);
+        cmd.Parameters.AddWithValue("$res", resource);
+        cmd.Parameters.AddWithValue("$det", details);
+        cmd.ExecuteNonQuery();
+    }
+
+    public IReadOnlyList<AuditLogDto> ListAuditLogs(int limit = 100)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, timestamp_utc, username, role, id_emp, id_ven, action, resource, details
+              FROM audit_log
+             ORDER BY id DESC
+             LIMIT $lim;
+            """;
+        cmd.Parameters.AddWithValue("$lim", limit);
+        var list = new List<AuditLogDto>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(new AuditLogDto(
+                r.GetInt64(0),
+                DateTime.Parse(r.GetString(1)).ToUniversalTime(),
+                r.GetString(2),
+                r.GetString(3),
+                r.GetInt64(4),
+                r.GetInt64(5),
+                r.GetString(6),
+                r.GetString(7),
+                r.GetString(8)));
+        }
+        return list;
+    }
+
+    private static LocalOrderDto ReadOrder(SqliteDataReader r)
+    {
+        var items = JsonSerializer.Deserialize<List<OrderItemInputDto>>(r.GetString(15), JsonOpts) ?? [];
+        OrderRevalidationResultDto? reval = null;
+        if (!r.IsDBNull(16))
+            reval = JsonSerializer.Deserialize<OrderRevalidationResultDto>(r.GetString(16), JsonOpts);
+
+        return new LocalOrderDto(
+            OperationUuid: r.GetString(0),
+            IdEmp: r.GetInt64(1),
+            IdVen: r.GetInt64(2),
+            IdCli: r.GetInt64(3),
+            ClienteNome: r.GetString(4),
+            Tipo: r.GetString(5),
+            Status: r.GetString(6),
+            IdPgto: r.IsDBNull(7) ? null : r.GetInt64(7),
+            PgtoDescricao: r.IsDBNull(8) ? null : r.GetString(8),
+            Parcelas: r.GetInt32(9),
+            Observacoes: r.IsDBNull(10) ? null : r.GetString(10),
+            Subtotal: Convert.ToDecimal(r.GetDouble(11)),
+            VrDesconto: Convert.ToDecimal(r.GetDouble(12)),
+            PerDesconto: Convert.ToDecimal(r.GetDouble(13)),
+            VrTotal: Convert.ToDecimal(r.GetDouble(14)),
+            Itens: items,
+            UltimaRevalidacao: reval,
+            ErpPedidoId: r.IsDBNull(17) ? null : r.GetString(17),
+            ErpMensagem: r.IsDBNull(18) ? null : r.GetString(18),
+            ErpIntegrado: r.GetInt32(19) == 1,
+            CreatedAtUtc: DateTime.Parse(r.GetString(20)).ToUniversalTime(),
+            UpdatedAtUtc: DateTime.Parse(r.GetString(21)).ToUniversalTime(),
+            SyncedAtUtc: r.IsDBNull(22) ? null : DateTime.Parse(r.GetString(22)).ToUniversalTime());
+    }
+}

@@ -1,0 +1,250 @@
+namespace WdtechForcaVendas.Api.Models;
+
+public sealed record AppUserRecord(
+    long Id,
+    string Username,
+    string PasswordHash,
+    string Nome,
+    string Role,
+    long IdVen,
+    long IdEmp,
+    bool Ativo);
+
+public sealed record LoginRequest(string Username, string Password);
+
+public sealed record LoginResponse(
+    string Token,
+    DateTime ExpiresAtUtc,
+    UserProfileDto User);
+
+public sealed record UserProfileDto(
+    long Id,
+    string Username,
+    string Nome,
+    string Role,
+    long IdVen,
+    long IdEmp);
+
+public sealed record PagedResult<T>(
+    IReadOnlyList<T> Items,
+    int Page,
+    int PageSize,
+    long TotalCount);
+
+public sealed record EmpresaDto(
+    long IdEmp,
+    string Razao,
+    string Fantasia,
+    string? Cnpj,
+    string? Endereco,
+    string? Bairro,
+    string? Fone);
+
+public sealed record VendedorDto(
+    long IdVen,
+    string Nome,
+    string? Fantasia,
+    string? Email);
+
+public sealed record DashboardDto(
+    decimal VendasDia,
+    int PedidosDia,
+    decimal VendasMes,
+    int PedidosMes,
+    decimal MetaMes,
+    decimal PercentualMeta,
+    decimal ComissaoEstimadaMes,
+    int PedidosPendentesLocais,
+    int PedidosRejeitadosLocais,
+    decimal TicketMedioMes,
+    bool NereusConectado,
+    bool ErpWriteEnabled,
+    string ModoIntegracao,
+    IReadOnlyList<DailySalesPointDto> SerieUltimos7Dias);
+
+public sealed record DailySalesPointDto(
+    string Data,
+    decimal Total,
+    int Quantidade);
+
+public sealed record ClienteDto(
+    long IdCli,
+    string Razao,
+    string? Fantasia,
+    string? Cpf,
+    string? Cnpj,
+    string? TipoFj,
+    string? CodAuxiliar,
+    string? Email,
+    long? IdTipoPrc,
+    long? IdVendedorCarteira,
+    decimal LimiteCreditoConvenio,
+    decimal LimiteCreditoCheque,
+    bool CrediarioLiberado,
+    long? MaxParcelas,
+    decimal? ValorMinParcela,
+    bool Bloqueado,
+    string? Endereco,
+    string? Bairro,
+    string? Cep,
+    string? Telefone,
+    string? Celular,
+    string? EnderecoEntrega,
+    string? Obs);
+
+public sealed record ClienteHistoricoPedidoDto(
+    string IdPedido,
+    string NroPedido,
+    DateOnly DtVenda,
+    decimal VrTotal,
+    decimal VrDesconto,
+    string Status,
+    string Tipo);
+
+public sealed record ProdutoDto(
+    long IdProd,
+    string Descricao,
+    string? DescricaoResumida,
+    string? CdAuxiliar,
+    string? CdReferencia,
+    string? Ean13,
+    string Unidade,
+    bool Fracionario,
+    decimal PrecoVarejo,
+    decimal? PrecoAtacado,
+    decimal? PrecoPmc,
+    decimal? PrecoPromocional,
+    string? PromocaoDescricao,
+    decimal EstoqueDisponivel,
+    decimal EstoqueMinimo,
+    decimal DescontoPadraoPct,
+    decimal DescontoMaximoPct,
+    bool EmPromocao);
+
+public sealed record FormaPagamentoDto(
+    long IdPgto,
+    string Descricao,
+    string? Tipo,
+    long ParcelaQtdeMax,
+    long ParcelaQtdeDefault,
+    long ParcelaDias,
+    long ParcelaIntervalo,
+    decimal AcrescimoPct,
+    decimal DescontoPct,
+    decimal DescontoMaximoPct,
+    decimal ComissaoPct,
+    decimal ValorMinParcela);
+
+public sealed record OrderItemInputDto(
+    long IdProd,
+    string Descricao,
+    string? Ean13,
+    string Unidade,
+    decimal Quantidade,
+    decimal PrecoUnitario,
+    decimal DescontoPct,
+    decimal DescontoMaximoPermitidoPct,
+    bool UsaAtacado);
+
+public sealed record CreateLocalOrderRequest(
+    string OperationUuid,
+    long IdCli,
+    string ClienteNome,
+    string Tipo, // PEDIDO ou ORCAMENTO
+    long? IdPgto,
+    string? PgtoDescricao,
+    int Parcelas,
+    string? Observacoes,
+    bool SalvarComoRascunho,
+    string? GerenteAprovador,
+    string? MotivoLiberacaoDesconto,
+    IReadOnlyList<OrderItemInputDto> Itens);
+
+public sealed record OrderValidationIssueDto(
+    string Severity, // ERROR | WARNING
+    string Code,
+    string Message,
+    long? IdProd = null);
+
+public sealed record OrderRevalidationResultDto(
+    bool IsValid,
+    bool RequiresManagerApproval,
+    decimal SubtotalRecalculado,
+    decimal DescontoTotal,
+    decimal TotalRecalculado,
+    IReadOnlyList<OrderValidationIssueDto> Issues);
+
+public sealed record LocalOrderDto(
+    string OperationUuid,
+    long IdEmp,
+    long IdVen,
+    long IdCli,
+    string ClienteNome,
+    string Tipo,
+    string Status, // rascunho | pendente | confirmado | rejeitado
+    long? IdPgto,
+    string? PgtoDescricao,
+    int Parcelas,
+    string? Observacoes,
+    decimal Subtotal,
+    decimal VrDesconto,
+    decimal PerDesconto,
+    decimal VrTotal,
+    IReadOnlyList<OrderItemInputDto> Itens,
+    OrderRevalidationResultDto? UltimaRevalidacao,
+    string? ErpPedidoId,
+    string? ErpMensagem,
+    bool ErpIntegrado,
+    DateTime CreatedAtUtc,
+    DateTime UpdatedAtUtc,
+    DateTime? SyncedAtUtc);
+
+public sealed record SyncErrorLogDto(
+    long Id,
+    string OperationUuid,
+    DateTime AttemptedAtUtc,
+    string ErrorCode,
+    string ErrorMessage);
+
+public sealed record AdminErpConfigViewDto(
+    string Host,
+    int Port,
+    string Database,
+    string Username,
+    bool HasPassword,
+    long EmpresaId,
+    bool ErpWriteEnabled,
+    string NereusIntermediaryBaseUrl);
+
+public sealed record UpdateErpConfigRequest(
+    string Host,
+    int Port,
+    string Database,
+    string Username,
+    string? Password,
+    long EmpresaId);
+
+public sealed record ErpDiagnosticsDto(
+    bool Connected,
+    long LatencyMs,
+    string? PostgresVersion,
+    bool ReadOnlyEnforced,
+    bool ErpWriteEnabled,
+    long EmpresasAtivas,
+    long ClientesTotal,
+    long VendedoresAtivos,
+    long ProdutosEmpresa,
+    long FormasPagamentoAtivas,
+    long PedidosHistorico,
+    string? ErrorMessage);
+
+public sealed record AuditLogDto(
+    long Id,
+    DateTime TimestampUtc,
+    string Username,
+    string Role,
+    long IdEmp,
+    long IdVen,
+    string Action,
+    string Resource,
+    string Details);

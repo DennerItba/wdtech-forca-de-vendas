@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="WdtechForcaVendas.Api/WdtechForcaVendas.Api.csproj" />
+  <Project Path="WdtechForcaVendas.Tests/WdtechForcaVendas.Tests.csproj" />
+</Solution>
