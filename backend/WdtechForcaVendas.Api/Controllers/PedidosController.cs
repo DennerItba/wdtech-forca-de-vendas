@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using WdtechForcaVendas.Api.Data;
 using WdtechForcaVendas.Api.Integration;
 using WdtechForcaVendas.Api.Models;
+using WdtechForcaVendas.Api.Security;
 
 namespace WdtechForcaVendas.Api.Controllers;
 
@@ -13,7 +14,8 @@ namespace WdtechForcaVendas.Api.Controllers;
 public sealed class PedidosController(
     LocalOperationalDb localDb,
     AnsgReadOnlyRepository ansgRepo,
-    INereusIntegrationAdapter nereusAdapter) : ControllerBase
+    INereusIntegrationAdapter nereusAdapter,
+    OrderConcurrencyGuard concurrencyGuard) : ControllerBase
 {
     private (long IdEmp, long IdVen, bool IsPrivileged, string Username, string Role) GetContext()
     {
@@ -30,8 +32,16 @@ public sealed class PedidosController(
         [FromBody] CreateLocalOrderRequest request,
         CancellationToken ct)
     {
-        var (idEmp, _, _, _, _) = GetContext();
-        var result = await ansgRepo.RevalidateOrderAsync(idEmp, request, ct);
+        var (idEmp, idVen, isPriv, _, _) = GetContext();
+        var approval = !string.IsNullOrWhiteSpace(request.OperationUuid)
+            ? localDb.GetValidDiscountApproval(request.OperationUuid, idEmp, idVen)
+            : null;
+        var result = await ansgRepo.RevalidateOrderAsync(
+            idEmp,
+            request,
+            ct,
+            idVenStrictScope: isPriv ? null : idVen,
+            verifiedApproval: approval);
         return Ok(result);
     }
 
@@ -43,8 +53,16 @@ public sealed class PedidosController(
         if (string.IsNullOrWhiteSpace(request.OperationUuid) || !Guid.TryParse(request.OperationUuid, out _))
             return BadRequest(new { message = "OperationUuid (UUID v4) é obrigatório para idempotência." });
 
-        var (idEmp, idVen, _, username, role) = GetContext();
-        var revalidation = await ansgRepo.RevalidateOrderAsync(idEmp, request, ct);
+        using var _lock = await concurrencyGuard.AcquireAsync(request.OperationUuid, ct);
+
+        var (idEmp, idVen, isPriv, username, role) = GetContext();
+        var approval = localDb.GetValidDiscountApproval(request.OperationUuid, idEmp, idVen);
+        var revalidation = await ansgRepo.RevalidateOrderAsync(
+            idEmp,
+            request,
+            ct,
+            idVenStrictScope: isPriv ? null : idVen,
+            verifiedApproval: approval);
         var (order, wasDuplicate) = localDb.UpsertLocalOrder(request, idEmp, idVen, revalidation);
 
         localDb.AddAudit(username, role, idEmp, idVen,
@@ -65,12 +83,17 @@ public sealed class PedidosController(
     [HttpPost("{operationUuid}/sincronizar")]
     public async Task<ActionResult<object>> TentarSincronizar(string operationUuid, CancellationToken ct)
     {
+        using var _lock = await concurrencyGuard.AcquireAsync(operationUuid, ct);
+
         var (idEmp, idVen, isPriv, username, role) = GetContext();
         var order = localDb.GetLocalOrder(operationUuid, idEmp, isPriv, idVen);
         if (order is null)
             return NotFound(new { message = "Pedido local não encontrado para o escopo deste vendedor/empresa." });
 
-        // Revalida comercialmente antes de tentar envio
+        if (order.ErpIntegrado || order.Status == "confirmado")
+            return Ok(new { order, integrated = true, wasDuplicate = true, message = "Pedido já confirmado anteriormente." });
+
+        var approval = localDb.GetValidDiscountApproval(order.OperationUuid, idEmp, order.IdVen);
         var revalReq = new CreateLocalOrderRequest(
             order.OperationUuid,
             order.IdCli,
@@ -85,7 +108,12 @@ public sealed class PedidosController(
             MotivoLiberacaoDesconto: null,
             Itens: order.Itens);
 
-        var reval = await ansgRepo.RevalidateOrderAsync(idEmp, revalReq, ct);
+        var reval = await ansgRepo.RevalidateOrderAsync(
+            idEmp,
+            revalReq,
+            ct,
+            idVenStrictScope: isPriv ? null : idVen,
+            verifiedApproval: approval);
         if (!reval.IsValid)
         {
             const string msg = "Pedido rejeitado na revalidação comercial antes do envio ao ERP.";

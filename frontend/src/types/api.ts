@@ -211,6 +211,8 @@ export interface ErpDiagnostics {
   postgresVersion?: string | null;
   readOnlyEnforced: boolean;
   erpWriteEnabled: boolean;
+  connectedDatabaseUser?: string | null;
+  usingSuperuser: boolean;
   empresasAtivas: number;
   clientesTotal: number;
   vendedoresAtivos: number;

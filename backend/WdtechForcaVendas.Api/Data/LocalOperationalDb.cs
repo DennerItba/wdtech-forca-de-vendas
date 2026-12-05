@@ -116,6 +116,22 @@ public sealed class LocalOperationalDb
                 resource TEXT NOT NULL,
                 details TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS discount_approvals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                operation_uuid TEXT NOT NULL,
+                id_emp INTEGER NOT NULL,
+                requested_by_ven INTEGER NOT NULL,
+                approved_by_username TEXT NOT NULL,
+                approved_by_nome TEXT NOT NULL,
+                max_approved_discount_pct REAL NOT NULL,
+                reason TEXT NOT NULL,
+                created_at_utc TEXT NOT NULL,
+                expires_at_utc TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_discount_approvals_lookup
+                ON discount_approvals(operation_uuid, id_emp, requested_by_ven);
             """;
         cmd.ExecuteNonQuery();
 
@@ -248,92 +264,201 @@ public sealed class LocalOperationalDb
             r.GetInt32(7) == 1);
     }
 
+    public DiscountApprovalRecord SaveDiscountApproval(
+        string operationUuid,
+        long idEmp,
+        long requestedByVen,
+        string approvedByUsername,
+        string approvedByNome,
+        decimal maxApprovedDiscountPct,
+        string reason)
+    {
+        var now = DateTime.UtcNow;
+        var expires = now.AddHours(2);
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO discount_approvals (
+                operation_uuid, id_emp, requested_by_ven,
+                approved_by_username, approved_by_nome,
+                max_approved_discount_pct, reason,
+                created_at_utc, expires_at_utc
+            ) VALUES ($uuid, $emp, $ven, $au, $an, $maxd, $reason, $now, $exp);
+            SELECT last_insert_rowid();
+            """;
+        cmd.Parameters.AddWithValue("$uuid", operationUuid.Trim());
+        cmd.Parameters.AddWithValue("$emp", idEmp);
+        cmd.Parameters.AddWithValue("$ven", requestedByVen);
+        cmd.Parameters.AddWithValue("$au", approvedByUsername);
+        cmd.Parameters.AddWithValue("$an", approvedByNome);
+        cmd.Parameters.AddWithValue("$maxd", (double)maxApprovedDiscountPct);
+        cmd.Parameters.AddWithValue("$reason", reason.Trim());
+        cmd.Parameters.AddWithValue("$now", now.ToString("O"));
+        cmd.Parameters.AddWithValue("$exp", expires.ToString("O"));
+        var id = Convert.ToInt64(cmd.ExecuteScalar());
+
+        return new DiscountApprovalRecord(
+            id, operationUuid.Trim(), idEmp, requestedByVen,
+            approvedByUsername, approvedByNome, maxApprovedDiscountPct,
+            reason.Trim(), now, expires);
+    }
+
+    public DiscountApprovalRecord? GetValidDiscountApproval(string operationUuid, long idEmp, long requestedByVen)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, operation_uuid, id_emp, requested_by_ven,
+                   approved_by_username, approved_by_nome,
+                   max_approved_discount_pct, reason, created_at_utc, expires_at_utc
+              FROM discount_approvals
+             WHERE operation_uuid = $uuid
+               AND id_emp = $emp
+               AND requested_by_ven = $ven
+               AND expires_at_utc >= $now
+             ORDER BY id DESC
+             LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("$uuid", operationUuid.Trim());
+        cmd.Parameters.AddWithValue("$emp", idEmp);
+        cmd.Parameters.AddWithValue("$ven", requestedByVen);
+        cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+
+        return new DiscountApprovalRecord(
+            r.GetInt64(0),
+            r.GetString(1),
+            r.GetInt64(2),
+            r.GetInt64(3),
+            r.GetString(4),
+            r.GetString(5),
+            Convert.ToDecimal(r.GetDouble(6)),
+            r.GetString(7),
+            DateTime.Parse(r.GetString(8)).ToUniversalTime(),
+            DateTime.Parse(r.GetString(9)).ToUniversalTime());
+    }
+
     public (LocalOrderDto Order, bool WasDuplicate) UpsertLocalOrder(
         CreateLocalOrderRequest req,
         long idEmp,
         long idVen,
         OrderRevalidationResultDto revalidation)
     {
-        var existing = GetLocalOrder(req.OperationUuid, idEmp, isPrivileged: true, idVen: idVen);
-        if (existing is not null && !req.SalvarComoRascunho && existing.Status != "rascunho")
+        using var conn = OpenConnection();
+        using (var begin = conn.CreateCommand())
         {
-            // Idempotency protection: same OperationUuid already submitted
-            return (existing, true);
+            begin.CommandText = "BEGIN IMMEDIATE;";
+            begin.ExecuteNonQuery();
         }
 
-        var now = DateTime.UtcNow;
-        var subtotal = revalidation.SubtotalRecalculado;
-        var vrDesconto = revalidation.DescontoTotal;
-        var vrTotal = revalidation.TotalRecalculado;
-        var perDesconto = subtotal > 0 ? Math.Round((vrDesconto / subtotal) * 100m, 2) : 0m;
-        var status = req.SalvarComoRascunho
-            ? "rascunho"
-            : (revalidation.IsValid ? "pendente" : "rejeitado");
+        try
+        {
+            string? existingStatus = null;
+            using (var checkCmd = conn.CreateCommand())
+            {
+                checkCmd.CommandText = "SELECT status FROM local_orders WHERE operation_uuid = $uuid;";
+                checkCmd.Parameters.AddWithValue("$uuid", req.OperationUuid.Trim());
+                var obj = checkCmd.ExecuteScalar();
+                if (obj is not null && obj != DBNull.Value)
+                    existingStatus = Convert.ToString(obj);
+            }
 
-        var itemsJson = JsonSerializer.Serialize(req.Itens, JsonOpts);
-        var revalJson = JsonSerializer.Serialize(revalidation, JsonOpts);
-        var erpMsg = status == "pendente"
-            ? "Pedido validado localmente e enfileirado. Escrita no ERP Nereus bloqueada até homologação (ERP_WRITE_ENABLED=false)."
-            : status == "rejeitado"
-                ? "Rejeitado na revalidação comercial local."
-                : "Rascunho salvo localmente.";
+            if (existingStatus is not null && !req.SalvarComoRascunho && existingStatus != "rascunho")
+            {
+                using var commitDup = conn.CreateCommand();
+                commitDup.CommandText = "COMMIT;";
+                commitDup.ExecuteNonQuery();
+                var dupOrder = GetLocalOrder(req.OperationUuid.Trim(), idEmp, isPrivileged: true, idVen: idVen)!;
+                return (dupOrder, true);
+            }
 
-        using var conn = OpenConnection();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            INSERT INTO local_orders (
-                operation_uuid, id_emp, id_ven, id_cli, cliente_nome, tipo, status,
-                id_pgto, pgto_descricao, parcelas, observacoes,
-                subtotal, vr_desconto, per_desconto, vr_total,
-                items_json, revalidation_json, erp_pedido_id, erp_mensagem, erp_integrado,
-                created_at_utc, updated_at_utc, synced_at_utc
-            ) VALUES (
-                $uuid, $emp, $ven, $cli, $clinome, $tipo, $status,
-                $pgto, $pgtodesc, $parc, $obs,
-                $sub, $desc, $pdesc, $tot,
-                $items, $reval, NULL, $msg, 0,
-                $now, $now, NULL
-            )
-            ON CONFLICT(operation_uuid) DO UPDATE SET
-                id_cli = excluded.id_cli,
-                cliente_nome = excluded.cliente_nome,
-                tipo = excluded.tipo,
-                status = excluded.status,
-                id_pgto = excluded.id_pgto,
-                pgto_descricao = excluded.pgto_descricao,
-                parcelas = excluded.parcelas,
-                observacoes = excluded.observacoes,
-                subtotal = excluded.subtotal,
-                vr_desconto = excluded.vr_desconto,
-                per_desconto = excluded.per_desconto,
-                vr_total = excluded.vr_total,
-                items_json = excluded.items_json,
-                revalidation_json = excluded.revalidation_json,
-                erp_mensagem = excluded.erp_mensagem,
-                updated_at_utc = excluded.updated_at_utc;
-            """;
-        cmd.Parameters.AddWithValue("$uuid", req.OperationUuid.Trim());
-        cmd.Parameters.AddWithValue("$emp", idEmp);
-        cmd.Parameters.AddWithValue("$ven", idVen);
-        cmd.Parameters.AddWithValue("$cli", req.IdCli);
-        cmd.Parameters.AddWithValue("$clinome", req.ClienteNome);
-        cmd.Parameters.AddWithValue("$tipo", string.IsNullOrWhiteSpace(req.Tipo) ? "PEDIDO" : req.Tipo.ToUpperInvariant());
-        cmd.Parameters.AddWithValue("$status", status);
-        cmd.Parameters.AddWithValue("$pgto", (object?)req.IdPgto ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$pgtodesc", (object?)req.PgtoDescricao ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$parc", Math.Max(1, req.Parcelas));
-        cmd.Parameters.AddWithValue("$obs", (object?)req.Observacoes ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$sub", (double)subtotal);
-        cmd.Parameters.AddWithValue("$desc", (double)vrDesconto);
-        cmd.Parameters.AddWithValue("$pdesc", (double)perDesconto);
-        cmd.Parameters.AddWithValue("$tot", (double)vrTotal);
-        cmd.Parameters.AddWithValue("$items", itemsJson);
-        cmd.Parameters.AddWithValue("$reval", revalJson);
-        cmd.Parameters.AddWithValue("$msg", erpMsg);
-        cmd.Parameters.AddWithValue("$now", now.ToString("O"));
-        cmd.ExecuteNonQuery();
+            var now = DateTime.UtcNow;
+            var subtotal = revalidation.SubtotalRecalculado;
+            var vrDesconto = revalidation.DescontoTotal;
+            var vrTotal = revalidation.TotalRecalculado;
+            var perDesconto = subtotal > 0 ? Math.Round((vrDesconto / subtotal) * 100m, 2) : 0m;
+            var status = req.SalvarComoRascunho
+                ? "rascunho"
+                : (revalidation.IsValid ? "pendente" : "rejeitado");
 
-        var saved = GetLocalOrder(req.OperationUuid, idEmp, true, idVen)!;
+            var itemsJson = JsonSerializer.Serialize(req.Itens, JsonOpts);
+            var revalJson = JsonSerializer.Serialize(revalidation, JsonOpts);
+            var erpMsg = status == "pendente"
+                ? "Pedido validado localmente e enfileirado. Escrita no ERP Nereus bloqueada até homologação (ERP_WRITE_ENABLED=false)."
+                : status == "rejeitado"
+                    ? "Rejeitado na revalidação comercial local."
+                    : "Rascunho salvo localmente.";
+
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO local_orders (
+                    operation_uuid, id_emp, id_ven, id_cli, cliente_nome, tipo, status,
+                    id_pgto, pgto_descricao, parcelas, observacoes,
+                    subtotal, vr_desconto, per_desconto, vr_total,
+                    items_json, revalidation_json, erp_pedido_id, erp_mensagem, erp_integrado,
+                    created_at_utc, updated_at_utc, synced_at_utc
+                ) VALUES (
+                    $uuid, $emp, $ven, $cli, $clinome, $tipo, $status,
+                    $pgto, $pgtodesc, $parc, $obs,
+                    $sub, $desc, $pdesc, $tot,
+                    $items, $reval, NULL, $msg, 0,
+                    $now, $now, NULL
+                )
+                ON CONFLICT(operation_uuid) DO UPDATE SET
+                    id_cli = excluded.id_cli,
+                    cliente_nome = excluded.cliente_nome,
+                    tipo = excluded.tipo,
+                    status = excluded.status,
+                    id_pgto = excluded.id_pgto,
+                    pgto_descricao = excluded.pgto_descricao,
+                    parcelas = excluded.parcelas,
+                    observacoes = excluded.observacoes,
+                    subtotal = excluded.subtotal,
+                    vr_desconto = excluded.vr_desconto,
+                    per_desconto = excluded.per_desconto,
+                    vr_total = excluded.vr_total,
+                    items_json = excluded.items_json,
+                    revalidation_json = excluded.revalidation_json,
+                    erp_mensagem = excluded.erp_mensagem,
+                    updated_at_utc = excluded.updated_at_utc;
+                """;
+            cmd.Parameters.AddWithValue("$uuid", req.OperationUuid.Trim());
+            cmd.Parameters.AddWithValue("$emp", idEmp);
+            cmd.Parameters.AddWithValue("$ven", idVen);
+            cmd.Parameters.AddWithValue("$cli", req.IdCli);
+            cmd.Parameters.AddWithValue("$clinome", req.ClienteNome);
+            cmd.Parameters.AddWithValue("$tipo", string.IsNullOrWhiteSpace(req.Tipo) ? "PEDIDO" : req.Tipo.ToUpperInvariant());
+            cmd.Parameters.AddWithValue("$status", status);
+            cmd.Parameters.AddWithValue("$pgto", (object?)req.IdPgto ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$pgtodesc", (object?)req.PgtoDescricao ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$parc", Math.Max(1, req.Parcelas));
+            cmd.Parameters.AddWithValue("$obs", (object?)req.Observacoes ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$sub", (double)subtotal);
+            cmd.Parameters.AddWithValue("$desc", (double)vrDesconto);
+            cmd.Parameters.AddWithValue("$pdesc", (double)perDesconto);
+            cmd.Parameters.AddWithValue("$tot", (double)vrTotal);
+            cmd.Parameters.AddWithValue("$items", itemsJson);
+            cmd.Parameters.AddWithValue("$reval", revalJson);
+            cmd.Parameters.AddWithValue("$msg", erpMsg);
+            cmd.Parameters.AddWithValue("$now", now.ToString("O"));
+            cmd.ExecuteNonQuery();
+
+            using var commit = conn.CreateCommand();
+            commit.CommandText = "COMMIT;";
+            commit.ExecuteNonQuery();
+        }
+        catch
+        {
+            using var rollback = conn.CreateCommand();
+            rollback.CommandText = "ROLLBACK;";
+            rollback.ExecuteNonQuery();
+            throw;
+        }
+
+        var saved = GetLocalOrder(req.OperationUuid.Trim(), idEmp, true, idVen)!;
         return (saved, false);
     }
 

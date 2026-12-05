@@ -224,12 +224,26 @@ public sealed record UpdateErpConfigRequest(
     string? Password,
     long EmpresaId);
 
+public sealed record DiscountApprovalRecord(
+    long Id,
+    string OperationUuid,
+    long IdEmp,
+    long RequestedByVen,
+    string ApprovedByUsername,
+    string ApprovedByNome,
+    decimal MaxApprovedDiscountPct,
+    string Reason,
+    DateTime CreatedAtUtc,
+    DateTime ExpiresAtUtc);
+
 public sealed record ErpDiagnosticsDto(
     bool Connected,
     long LatencyMs,
     string? PostgresVersion,
     bool ReadOnlyEnforced,
     bool ErpWriteEnabled,
+    string? ConnectedDatabaseUser,
+    bool UsingSuperuser,
     long EmpresasAtivas,
     long ClientesTotal,
     long VendedoresAtivos,

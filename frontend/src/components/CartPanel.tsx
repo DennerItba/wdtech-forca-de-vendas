@@ -93,12 +93,19 @@ export function CartPanel({
   const handleManagerApprove = async (e: React.FormEvent) => {
     e.preventDefault();
     setMgrError(null);
+    const maxRequestedPct = Math.max(0, ...cart.itens.map((i) => i.descontoPct));
     try {
-      const res = await api.liberarDesconto(mgrUser, mgrPass, mgrReason || 'Liberação comercial');
+      const res = await api.liberarDesconto(
+        mgrUser,
+        mgrPass,
+        mgrReason || 'Liberação comercial',
+        cart.operationUuid,
+        Math.max(1, maxRequestedPct)
+      );
       if (res.approved) {
         onUpdateCart((prev) => ({
           ...prev,
-          gerenteAprovador: res.approvedBy,
+          gerenteAprovador: `${res.approvedBy} (#${res.approvalId})`,
           motivoLiberacaoDesconto: mgrReason || 'Liberação comercial',
         }));
         setShowManagerModal(false);

@@ -64,9 +64,19 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 await roCmd.ExecuteNonQueryAsync(ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
 
-            string? pgVersion;
-            await using (var cmd = new NpgsqlCommand("SELECT version();", conn, tx))
-                pgVersion = Convert.ToString(await cmd.ExecuteScalarAsync(ct));
+            string? pgVersion = null;
+            string? dbUser = null;
+            bool usingSuperuser = false;
+            await using (var cmd = new NpgsqlCommand("SELECT version(), current_user, current_setting('is_superuser') = 'on';", conn, tx))
+            await using (var r = await cmd.ExecuteReaderAsync(ct))
+            {
+                if (await r.ReadAsync(ct))
+                {
+                    pgVersion = r.IsDBNull(0) ? null : r.GetString(0);
+                    dbUser = r.IsDBNull(1) ? null : r.GetString(1);
+                    usingSuperuser = !r.IsDBNull(2) && r.GetBoolean(2);
+                }
+            }
 
             long empresas = 0, clientes = 0, vendedores = 0, produtos = 0, pgtos = 0, pedidos = 0;
             const string countsSql = """
@@ -102,6 +112,8 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 PostgresVersion: pgVersion,
                 ReadOnlyEnforced: true,
                 ErpWriteEnabled: appOptions.ErpWriteEnabled,
+                ConnectedDatabaseUser: dbUser,
+                UsingSuperuser: usingSuperuser,
                 EmpresasAtivas: empresas,
                 ClientesTotal: clientes,
                 VendedoresAtivos: vendedores,
@@ -119,6 +131,8 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 PostgresVersion: null,
                 ReadOnlyEnforced: true,
                 ErpWriteEnabled: appOptions.ErpWriteEnabled,
+                ConnectedDatabaseUser: null,
+                UsingSuperuser: false,
                 EmpresasAtivas: 0,
                 ClientesTotal: 0,
                 VendedoresAtivos: 0,
@@ -492,6 +506,35 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         return new PagedResult<ClienteDto>(items, page, pageSize, total);
     }
 
+    public async Task<bool> ClientePertenceCarteiraAsync(long idEmp, long idCli, long idVen, CancellationToken ct)
+    {
+        var (conn, tx) = await OpenReadOnlyAsync(ct);
+        await using var _c = conn;
+        await using var _t = tx;
+
+        const string sql = """
+            SELECT EXISTS(
+                SELECT 1
+                  FROM public.fn_pes_fin
+                 WHERE id_emp = @idEmp
+                   AND id_pes = @idCli
+                   AND id_pes_ven = @idVen
+            );
+            """;
+
+        bool allowed;
+        await using (var cmd = new NpgsqlCommand(sql, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@idEmp", idEmp);
+            cmd.Parameters.AddWithValue("@idCli", idCli);
+            cmd.Parameters.AddWithValue("@idVen", idVen);
+            allowed = Convert.ToBoolean(await cmd.ExecuteScalarAsync(ct));
+        }
+
+        await tx.CommitAsync(ct);
+        return allowed;
+    }
+
     public async Task<IReadOnlyList<ClienteHistoricoPedidoDto>> GetClienteHistoricoAsync(long idEmp, long idCli, int limit, CancellationToken ct)
     {
         var (conn, tx) = await OpenReadOnlyAsync(ct);
@@ -748,7 +791,9 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
     public async Task<OrderRevalidationResultDto> RevalidateOrderAsync(
         long idEmp,
         CreateLocalOrderRequest req,
-        CancellationToken ct)
+        CancellationToken ct,
+        long? idVenStrictScope = null,
+        DiscountApprovalRecord? verifiedApproval = null)
     {
         var issues = new List<OrderValidationIssueDto>();
         var requiresManager = false;
@@ -768,7 +813,8 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             await using var _t = tx;
 
             const string cliSql = """
-                SELECT p.id_pes, f.id_motivo_bloqueio_cli, COALESCE(f.vr_credito_conv, 0), COALESCE(f.crediario_liberado, 'NAO')
+                SELECT p.id_pes, f.id_motivo_bloqueio_cli, COALESCE(f.vr_credito_conv, 0),
+                       COALESCE(f.crediario_liberado, 'NAO'), f.id_pes_ven
                   FROM public.fn_pes p
                   LEFT JOIN public.fn_pes_fin f ON f.id_pes = p.id_pes AND f.id_emp = @idEmp
                  WHERE p.id_pes = @idCli
@@ -789,6 +835,12 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     if (!r.IsDBNull(1))
                         issues.Add(new OrderValidationIssueDto("ERROR", "CLIENT_BLOCKED", "Cliente possui bloqueio financeiro/comercial no ANSG."));
                     limiteCredito = r.GetDecimal(2);
+                    var idVenCarteira = r.IsDBNull(4) ? (long?)null : r.GetInt64(4);
+                    if (idVenStrictScope.HasValue && idVenCarteira != idVenStrictScope.Value)
+                    {
+                        issues.Add(new OrderValidationIssueDto("ERROR", "CLIENT_OUTSIDE_SELLER_WALLET",
+                            $"Cliente #{req.IdCli} não pertence à carteira do vendedor #{idVenStrictScope.Value}."));
+                    }
                 }
             }
 
@@ -843,15 +895,19 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     if (item.DescontoPct > maxDesc)
                     {
                         requiresManager = true;
-                        if (string.IsNullOrWhiteSpace(req.GerenteAprovador))
+                        var approvalValidForItem = verifiedApproval is not null
+                            && string.Equals(verifiedApproval.OperationUuid, req.OperationUuid.Trim(), StringComparison.OrdinalIgnoreCase)
+                            && item.DescontoPct <= verifiedApproval.MaxApprovedDiscountPct;
+
+                        if (!approvalValidForItem)
                         {
                             issues.Add(new OrderValidationIssueDto("ERROR", "DISCOUNT_LIMIT_EXCEEDED",
-                                $"Desconto de {item.DescontoPct:N2}% excede o máximo permitido ({maxDesc:N2}%) para {item.Descricao}. Requer liberação gerencial.", item.IdProd));
+                                $"Desconto de {item.DescontoPct:N2}% excede o máximo permitido ({maxDesc:N2}%) para {item.Descricao}. Requer liberação gerencial vinculada ao UUID deste pedido.", item.IdProd));
                         }
                         else
                         {
                             issues.Add(new OrderValidationIssueDto("WARNING", "DISCOUNT_MANAGER_OVERRIDE",
-                                $"Desconto de {item.DescontoPct:N2}% aprovado por {req.GerenteAprovador}.", item.IdProd));
+                                $"Desconto de {item.DescontoPct:N2}% autorizado pela liberação #{verifiedApproval!.Id} ({verifiedApproval.ApprovedByNome}).", item.IdProd));
                         }
                     }
                 }

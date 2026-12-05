@@ -78,10 +78,23 @@ export const api = {
 
   me: () => apiFetch<UserProfile>('/api/auth/me'),
 
-  liberarDesconto: (username: string, password: string, motivo: string) =>
-    apiFetch<{ approved: boolean; approvedBy: string; approvedUsername: string }>('/api/auth/liberar-desconto', {
+  liberarDesconto: (
+    username: string,
+    password: string,
+    motivo: string,
+    operationUuid: string,
+    maxDiscountPct: number
+  ) =>
+    apiFetch<{
+      approved: boolean;
+      approvalId: number;
+      operationUuid: string;
+      maxApprovedDiscountPct: number;
+      approvedBy: string;
+      approvedUsername: string;
+    }>('/api/auth/liberar-desconto', {
       method: 'POST',
-      body: JSON.stringify({ username, password, motivo }),
+      body: JSON.stringify({ username, password, motivo, operationUuid, maxDiscountPct }),
     }),
 
   getDashboard: () => apiFetch<DashboardData>('/api/dashboard'),

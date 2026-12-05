@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
 using WdtechForcaVendas.Api.Models;
 using WdtechForcaVendas.Api.Security;
@@ -22,10 +23,19 @@ public class SecurityAndIntegrationTests : IClassFixture<WebApplicationFactory<P
     [Fact]
     public void CredentialProtector_EncryptsAndDecryptsWithAesGcm()
     {
-        var protector = new CredentialProtector("test-secret-key-2026");
+        var protector = new CredentialProtector("strong-random-test-secret-key-2026-xyz");
         var encrypted = protector.Encrypt("SuperSecretPassword!");
         Assert.NotEqual("SuperSecretPassword!", encrypted);
         Assert.Equal("SuperSecretPassword!", protector.Decrypt(encrypted));
+    }
+
+    [Fact]
+    public void LocalSecretKeyStore_RejectsWeakOrPlaceholderKeys()
+    {
+        Assert.False(LocalSecretKeyStore.IsStrongKey("short"));
+        Assert.False(LocalSecretKeyStore.IsStrongKey("WDTECH_DEV_JWT_SECRET_CHANGE_IN_PRODUCTION_2026_32CHARS_MIN"));
+        Assert.False(LocalSecretKeyStore.IsStrongKey("ALTERE_AQUI_123456789012345678901234567890"));
+        Assert.True(LocalSecretKeyStore.IsStrongKey("aB9$kLmN2pQrStUvWxYz0123456789!@#ExtraStrong"));
     }
 
     [Fact]
@@ -43,7 +53,6 @@ public class SecurityAndIntegrationTests : IClassFixture<WebApplicationFactory<P
     {
         var client = _factory.CreateClient();
 
-        // 1. Vendedor não pode acessar configuração administrativa
         var vendorLogin = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest("vendedor", "Vendas@2026"));
         vendorLogin.EnsureSuccessStatusCode();
         var vendorData = await vendorLogin.Content.ReadFromJsonAsync<LoginResponse>();
@@ -53,7 +62,6 @@ public class SecurityAndIntegrationTests : IClassFixture<WebApplicationFactory<P
         var forbiddenResp = await client.GetAsync("/api/admin/erp-config");
         Assert.Equal(HttpStatusCode.Forbidden, forbiddenResp.StatusCode);
 
-        // 2. Admin consegue acessar e a resposta nunca contém campo password em texto puro
         var adminLogin = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest("admin", "Admin@2026"));
         adminLogin.EnsureSuccessStatusCode();
         var adminData = await adminLogin.Content.ReadFromJsonAsync<LoginResponse>();
@@ -68,10 +76,93 @@ public class SecurityAndIntegrationTests : IClassFixture<WebApplicationFactory<P
     }
 
     [Fact]
-    public async Task OrderSync_BlocksWriteWhenErpWriteDisabled_AndPreventsDuplicatesByUuid()
+    public async Task ManagerDiscountOverride_RequiresOperationUuidAndBindsToOrder()
     {
         var client = _factory.CreateClient();
         var loginResp = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest("vendedor", "Vendas@2026"));
+        loginResp.EnsureSuccessStatusCode();
+        var auth = await loginResp.Content.ReadFromJsonAsync<LoginResponse>();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", auth!.Token);
+
+        // Sem UUID válido deve falhar (400 BadRequest)
+        var badResp = await client.PostAsJsonAsync("/api/auth/liberar-desconto", new
+        {
+            username = "gerente",
+            password = "Gerente@2026",
+            motivo = "Teste sem UUID",
+            operationUuid = "invalido",
+            maxDiscountPct = 15m
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, badResp.StatusCode);
+
+        // Com UUID válido vincula a aprovação ao pedido específico
+        var opUuid = Guid.NewGuid().ToString();
+        var okResp = await client.PostAsJsonAsync("/api/auth/liberar-desconto", new
+        {
+            username = "gerente",
+            password = "Gerente@2026",
+            motivo = "Negociação especial cliente",
+            operationUuid = opUuid,
+            maxDiscountPct = 15m
+        });
+        okResp.EnsureSuccessStatusCode();
+        var body = await okResp.Content.ReadAsStringAsync();
+        Assert.Contains(opUuid, body);
+        Assert.Contains("\"approved\":true", body);
+    }
+
+    [Fact]
+    public async Task ConcurrentOrderSubmissions_PreventDuplicatesByOperationUuid()
+    {
+        var client = _factory.CreateClient();
+        var loginResp = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest("admin", "Admin@2026"));
+        loginResp.EnsureSuccessStatusCode();
+        var auth = await loginResp.Content.ReadFromJsonAsync<LoginResponse>();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", auth!.Token);
+
+        var opUuid = Guid.NewGuid().ToString();
+        var req = new CreateLocalOrderRequest(
+            OperationUuid: opUuid,
+            IdCli: 1,
+            ClienteNome: "Cliente Concorrência",
+            Tipo: "PEDIDO",
+            IdPgto: 1,
+            PgtoDescricao: "DINHEIRO",
+            Parcelas: 1,
+            Observacoes: "Teste de envios simultâneos",
+            SalvarComoRascunho: false,
+            GerenteAprovador: null,
+            MotivoLiberacaoDesconto: null,
+            Itens:
+            [
+                new OrderItemInputDto(1, "Produto Teste", "7890000000001", "UN", 1, 10.00m, 0, 5, false)
+            ]);
+
+        // Dispara 8 envios simultâneos com o mesmo OperationUuid
+        var tasks = Enumerable.Range(0, 8)
+            .Select(_ => client.PostAsJsonAsync("/api/pedidos", req))
+            .ToArray();
+
+        var responses = await Task.WhenAll(tasks);
+        Assert.All(responses, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
+
+        var duplicateFlags = new List<bool>();
+        foreach (var r in responses)
+        {
+            using var doc = JsonDocument.Parse(await r.Content.ReadAsStringAsync());
+            duplicateFlags.Add(doc.RootElement.GetProperty("wasDuplicate").GetBoolean());
+        }
+
+        // Exatamente 1 criação efetiva e 7 duplicidades prevenidas!
+        Assert.Equal(1, duplicateFlags.Count(d => !d));
+        Assert.Equal(7, duplicateFlags.Count(d => d));
+    }
+
+    [Fact]
+    public async Task OrderSync_BlocksWriteWhenErpWriteDisabled_AndPreventsDuplicatesByUuid()
+    {
+        var client = _factory.CreateClient();
+        var loginResp = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest("admin", "Admin@2026"));
         loginResp.EnsureSuccessStatusCode();
         var auth = await loginResp.Content.ReadFromJsonAsync<LoginResponse>();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", auth!.Token);

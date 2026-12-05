@@ -223,6 +223,16 @@ export function AdminConfigPage() {
               {diag.connected && (
                 <>
                   <p className="truncate text-[11px] text-[var(--text-muted)]">{diag.postgresVersion}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge tone="blue">Usuário DB: {diag.connectedDatabaseUser || username}</Badge>
+                    {diag.usingSuperuser ? (
+                      <Badge tone="amber">
+                        Alerta: conectado como superusuário — recomenda-se usuário exclusivo de leitura (wdtech_ro)
+                      </Badge>
+                    ) : (
+                      <Badge tone="emerald">Usuário de leitura dedicado (não-superusuário)</Badge>
+                    )}
+                  </div>
                   <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                     {[
                       ['Empresas Ativas', diag.empresasAtivas],

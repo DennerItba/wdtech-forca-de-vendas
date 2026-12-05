@@ -46,7 +46,10 @@ public sealed class CatalogoController(AnsgReadOnlyRepository ansgRepo, LocalOpe
         CancellationToken ct = default)
     {
         var (idEmp, idVen, isPriv) = GetScope();
-        var result = await ansgRepo.SearchClientesAsync(idEmp, isPriv && !onlyCarteira ? null : idVen, q, onlyCarteira, page, pageSize, ct);
+        // Segregação obrigatória: Vendedor enxerga EXCLUSIVAMENTE sua própria carteira (id_pes_ven = id_ven)
+        var effectiveOnlyCarteira = !isPriv || onlyCarteira;
+        var effectiveVenFilter = effectiveOnlyCarteira ? idVen : (long?)null;
+        var result = await ansgRepo.SearchClientesAsync(idEmp, effectiveVenFilter, q, effectiveOnlyCarteira, page, pageSize, ct);
         return Ok(result);
     }
 
@@ -56,7 +59,22 @@ public sealed class CatalogoController(AnsgReadOnlyRepository ansgRepo, LocalOpe
         [FromQuery] int limit = 15,
         CancellationToken ct = default)
     {
-        var (idEmp, _, _) = GetScope();
+        var (idEmp, idVen, isPriv) = GetScope();
+        if (!isPriv)
+        {
+            var pertence = await ansgRepo.ClientePertenceCarteiraAsync(idEmp, idCli, idVen, ct);
+            if (!pertence)
+            {
+                localDb.AddAudit(
+                    User.Identity?.Name ?? "vendedor",
+                    User.FindFirstValue(ClaimTypes.Role) ?? "Vendedor",
+                    idEmp, idVen,
+                    "UNAUTHORIZED_CLIENT_HISTORY_ACCESS",
+                    $"cliente:{idCli}",
+                    "Tentativa de acesso ao histórico de cliente fora da carteira do vendedor.");
+                return Forbid();
+            }
+        }
         return Ok(await ansgRepo.GetClienteHistoricoAsync(idEmp, idCli, limit, ct));
     }
 

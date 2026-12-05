@@ -32,6 +32,12 @@ Log.Logger = new LoggerConfiguration()
 
 builder.Host.UseSerilog();
 
+var localDbPath = Environment.GetEnvironmentVariable("WDTECH_LOCAL_DB")
+    ?? builder.Configuration["App:LocalDatabasePath"]
+    ?? Path.Combine(Directory.GetCurrentDirectory(), "local-data", "wdtech_local.db");
+
+var (resolvedJwtSecret, resolvedEncKey) = LocalSecretKeyStore.ResolveOrGenerateKeys(localDbPath);
+
 var appOptions = new AppOptions
 {
     // Regra de segurança obrigatória: default FALSE até homologação com o Nereus
@@ -39,15 +45,9 @@ var appOptions = new AppOptions
         Environment.GetEnvironmentVariable("ERP_WRITE_ENABLED") ?? builder.Configuration["App:ErpWriteEnabled"],
         "true",
         StringComparison.OrdinalIgnoreCase),
-    LocalDatabasePath = Environment.GetEnvironmentVariable("WDTECH_LOCAL_DB")
-        ?? builder.Configuration["App:LocalDatabasePath"]
-        ?? Path.Combine(Directory.GetCurrentDirectory(), "local-data", "wdtech_local.db"),
-    JwtSecret = Environment.GetEnvironmentVariable("JWT_SECRET")
-        ?? builder.Configuration["App:JwtSecret"]
-        ?? "WDTECH_DEV_JWT_SECRET_CHANGE_IN_PRODUCTION_2026_32CHARS_MIN",
-    ConfigEncryptionKey = Environment.GetEnvironmentVariable("CONFIG_ENCRYPTION_KEY")
-        ?? builder.Configuration["App:ConfigEncryptionKey"]
-        ?? "WDTECH_DEV_AES256_KEY_CHANGE_IN_PRODUCTION_32B",
+    LocalDatabasePath = localDbPath,
+    JwtSecret = resolvedJwtSecret,
+    ConfigEncryptionKey = resolvedEncKey,
     NereusIntermediaryBaseUrl = Environment.GetEnvironmentVariable("NEREUS_INTERMEDIARY_URL")
         ?? builder.Configuration["App:NereusIntermediaryBaseUrl"]
         ?? string.Empty
@@ -66,6 +66,7 @@ var initialErpConfig = new ErpConnectionConfig
 builder.Services.AddSingleton(appOptions);
 builder.Services.AddSingleton(initialErpConfig);
 builder.Services.AddSingleton(new CredentialProtector(appOptions.ConfigEncryptionKey));
+builder.Services.AddSingleton<OrderConcurrencyGuard>();
 builder.Services.AddSingleton<JwtTokenService>();
 builder.Services.AddSingleton<LocalOperationalDb>();
 builder.Services.AddSingleton<AnsgReadOnlyRepository>();
