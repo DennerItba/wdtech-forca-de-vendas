@@ -1,0 +1,281 @@
+import { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import {
+  Activity,
+  CheckCircle2,
+  Database,
+  Save,
+  Shield,
+  ShieldAlert,
+  Wifi,
+} from 'lucide-react';
+import { Badge, Button, Card, Input } from '@/components/ui/primitives';
+import { api } from '@/lib/api';
+import type { ErpDiagnostics } from '@/types/api';
+
+export function AdminConfigPage() {
+  const [host, setHost] = useState('localhost');
+  const [port, setPort] = useState(5432);
+  const [database, setDatabase] = useState('ansg');
+  const [username, setUsername] = useState('postgres');
+  const [password, setPassword] = useState('');
+  const [empresaId, setEmpresaId] = useState(1);
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [diag, setDiag] = useState<ErpDiagnostics | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const cfgQuery = useQuery({
+    queryKey: ['admin-erp-config'],
+    queryFn: api.getAdminConfig,
+  });
+
+  const auditQuery = useQuery({
+    queryKey: ['admin-audit'],
+    queryFn: api.getAuditLogs,
+  });
+
+  useEffect(() => {
+    if (cfgQuery.data) {
+      setHost(cfgQuery.data.host);
+      setPort(cfgQuery.data.port);
+      setDatabase(cfgQuery.data.database);
+      setUsername(cfgQuery.data.username);
+      setEmpresaId(cfgQuery.data.empresaId);
+    }
+  }, [cfgQuery.data]);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setMsg(null);
+    try {
+      await api.saveAdminConfig({
+        host,
+        port,
+        database,
+        username,
+        password: password || undefined,
+        empresaId,
+      });
+      setPassword('');
+      setMsg('Configuração salva e criptografada (AES-256-GCM) exclusivamente no backend local.');
+      cfgQuery.refetch();
+      auditQuery.refetch();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Erro ao salvar configuração.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTest = async () => {
+    setTesting(true);
+    setMsg(null);
+    try {
+      const res = await api.testAdminConnection({
+        host,
+        port,
+        database,
+        username,
+        password: password || undefined,
+        empresaId,
+      });
+      setDiag(res);
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Erro ao testar conexão.');
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5 animate-fade-in">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        {/* Formulário PostgreSQL ANSG */}
+        <Card className="p-5">
+          <div className="mb-4 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Database className="h-5 w-5 text-sky-400" />
+              <div>
+                <h2 className="text-base font-bold">Conexão PostgreSQL ANSG (Nereus)</h2>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Credenciais permanecem cifradas exclusivamente no servidor local.
+                </p>
+              </div>
+            </div>
+            <Badge tone={cfgQuery.data?.erpWriteEnabled ? 'emerald' : 'amber'}>
+              ERP_WRITE={String(cfgQuery.data?.erpWriteEnabled ?? false)}
+            </Badge>
+          </div>
+
+          <form onSubmit={handleSave} className="space-y-3">
+            <div className="grid grid-cols-3 gap-3">
+              <div className="col-span-2">
+                <label className="mb-1 block text-xs font-semibold">IP ou Servidor</label>
+                <Input value={host} onChange={(e) => setHost(e.target.value)} required />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Porta</label>
+                <Input
+                  type="number"
+                  value={port}
+                  onChange={(e) => setPort(Number(e.target.value) || 5432)}
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Banco de Dados</label>
+                <Input value={database} onChange={(e) => setDatabase(e.target.value)} required />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Empresa (id_emp)</label>
+                <Input
+                  type="number"
+                  min={1}
+                  value={empresaId}
+                  onChange={(e) => setEmpresaId(Number(e.target.value) || 1)}
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Usuário</label>
+                <Input value={username} onChange={(e) => setUsername(e.target.value)} required />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  Senha {cfgQuery.data?.hasPassword ? '(mantida se vazio)' : ''}
+                </label>
+                <Input
+                  type="password"
+                  placeholder="••••••••"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+              </div>
+            </div>
+
+            {msg && (
+              <p className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-2.5 text-xs text-sky-300">
+                {msg}
+              </p>
+            )}
+
+            <div className="flex flex-wrap gap-2 pt-2">
+              <Button type="button" variant="secondary" onClick={handleTest} disabled={testing}>
+                <Wifi className="h-4 w-4" />
+                {testing ? 'Testando...' : 'Testar Conexão & Diagnóstico'}
+              </Button>
+              <Button type="submit" disabled={saving}>
+                <Save className="h-4 w-4" />
+                {saving ? 'Salvando...' : 'Salvar Configuração'}
+              </Button>
+            </div>
+          </form>
+        </Card>
+
+        {/* Resultado do Diagnóstico */}
+        <Card className="p-5">
+          <div className="mb-4 flex items-center gap-2">
+            <Activity className="h-5 w-5 text-sky-400" />
+            <div>
+              <h2 className="text-base font-bold">Diagnóstico em Tempo Real</h2>
+              <p className="text-xs text-[var(--text-muted)]">
+                Validação em transação READ ONLY nas tabelas reais do ANSG.
+              </p>
+            </div>
+          </div>
+
+          {!diag ? (
+            <div className="flex flex-col items-center justify-center py-12 text-center text-xs text-[var(--text-muted)]">
+              <Database className="mb-2 h-8 w-8 opacity-30" />
+              Clique em <strong>Testar Conexão & Diagnóstico</strong> para inspecionar o PostgreSQL ANSG.
+            </div>
+          ) : (
+            <div className="space-y-3 text-xs">
+              <div className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 p-3">
+                <span className="flex items-center gap-2 font-bold">
+                  {diag.connected ? (
+                    <>
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400" /> Conectado com Sucesso
+                    </>
+                  ) : (
+                    <>
+                      <ShieldAlert className="h-4 w-4 text-rose-400" /> Falha na Conexão
+                    </>
+                  )}
+                </span>
+                <Badge tone={diag.connected ? 'emerald' : 'rose'}>{diag.latencyMs} ms</Badge>
+              </div>
+
+              {diag.errorMessage && (
+                <p className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-2.5 text-rose-300">
+                  {diag.errorMessage}
+                </p>
+              )}
+
+              {diag.connected && (
+                <>
+                  <p className="truncate text-[11px] text-[var(--text-muted)]">{diag.postgresVersion}</p>
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                    {[
+                      ['Empresas Ativas', diag.empresasAtivas],
+                      ['Clientes (fn_pes)', diag.clientesTotal],
+                      ['Vendedores Ativos', diag.vendedoresAtivos],
+                      ['Produtos Empresa', diag.produtosEmpresa],
+                      ['Formas Pagamento', diag.formasPagamentoAtivas],
+                      ['Histórico Pedidos', diag.pedidosHistorico],
+                    ].map(([label, val]) => (
+                      <div
+                        key={String(label)}
+                        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-2.5"
+                      >
+                        <p className="text-[11px] text-[var(--text-muted)]">{label}</p>
+                        <p className="mt-1 text-base font-extrabold text-sky-400">
+                          {Number(val).toLocaleString('pt-BR')}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </Card>
+      </div>
+
+      {/* Trilha de Auditoria */}
+      <Card className="p-5">
+        <div className="mb-3 flex items-center gap-2">
+          <Shield className="h-4 w-4 text-sky-400" />
+          <h3 className="text-sm font-bold">Auditoria de Segurança e Operações</h3>
+        </div>
+        <div className="max-h-72 space-y-2 overflow-y-auto text-xs">
+          {(auditQuery.data ?? []).map((log) => (
+            <div
+              key={log.id}
+              className="flex flex-col justify-between gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 p-2.5 sm:flex-row sm:items-center"
+            >
+              <div>
+                <Badge tone="blue" className="mr-2">
+                  {log.action}
+                </Badge>
+                <span className="font-semibold">{log.username}</span>
+                <span className="text-[var(--text-muted)]"> ({log.role}) — {log.details}</span>
+              </div>
+              <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
+                {new Date(log.timestampUtc).toLocaleString('pt-BR')}
+              </span>
+            </div>
+          ))}
+        </div>
+      </Card>
+    </div>
+  );
+}

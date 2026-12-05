@@ -1,0 +1,233 @@
+export interface UserProfile {
+  id: number;
+  username: string;
+  nome: string;
+  role: 'Admin' | 'Gerente' | 'Vendedor' | string;
+  idVen: number;
+  idEmp: number;
+}
+
+export interface LoginResponse {
+  token: string;
+  expiresAtUtc: string;
+  user: UserProfile;
+}
+
+export interface PagedResult<T> {
+  items: T[];
+  page: number;
+  pageSize: number;
+  totalCount: number;
+}
+
+export interface DailySalesPoint {
+  data: string;
+  total: number;
+  quantidade: number;
+}
+
+export interface DashboardData {
+  vendasDia: number;
+  pedidosDia: number;
+  vendasMes: number;
+  pedidosMes: number;
+  metaMes: number;
+  percentualMeta: number;
+  comissaoEstimadaMes: number;
+  pedidosPendentesLocais: number;
+  pedidosRejeitadosLocais: number;
+  ticketMedioMes: number;
+  nereusConectado: boolean;
+  erpWriteEnabled: boolean;
+  modoIntegracao: string;
+  serieUltimos7Dias: DailySalesPoint[];
+}
+
+export interface Cliente {
+  idCli: number;
+  razao: string;
+  fantasia?: string | null;
+  cpf?: string | null;
+  cnpj?: string | null;
+  tipoFj?: string | null;
+  codAuxiliar?: string | null;
+  email?: string | null;
+  idTipoPrc?: number | null;
+  idVendedorCarteira?: number | null;
+  limiteCreditoConvenio: number;
+  limiteCreditoCheque: number;
+  crediarioLiberado: boolean;
+  maxParcelas?: number | null;
+  valorMinParcela?: number | null;
+  bloqueado: boolean;
+  endereco?: string | null;
+  bairro?: string | null;
+  cep?: string | null;
+  telefone?: string | null;
+  celular?: string | null;
+  enderecoEntrega?: string | null;
+  obs?: string | null;
+}
+
+export interface ClienteHistoricoPedido {
+  idPedido: string;
+  nroPedido: string;
+  dtVenda: string;
+  vrTotal: number;
+  vrDesconto: number;
+  status: string;
+  tipo: string;
+}
+
+export interface Produto {
+  idProd: number;
+  descricao: string;
+  descricaoResumida?: string | null;
+  cdAuxiliar?: string | null;
+  cdReferencia?: string | null;
+  ean13?: string | null;
+  unidade: string;
+  fracionario: boolean;
+  precoVarejo: number;
+  precoAtacado?: number | null;
+  precoPmc?: number | null;
+  precoPromocional?: number | null;
+  promocaoDescricao?: string | null;
+  estoqueDisponivel: number;
+  estoqueMinimo: number;
+  descontoPadraoPct: number;
+  descontoMaximoPct: number;
+  emPromocao: boolean;
+}
+
+export interface FormaPagamento {
+  idPgto: number;
+  descricao: string;
+  tipo?: string | null;
+  parcelaQtdeMax: number;
+  parcelaQtdeDefault: number;
+  parcelaDias: number;
+  parcelaIntervalo: number;
+  acrescimoPct: number;
+  descontoPct: number;
+  descontoMaximoPct: number;
+  comissaoPct: number;
+  valorMinParcela: number;
+}
+
+export interface CartItem {
+  idProd: number;
+  descricao: string;
+  ean13?: string | null;
+  unidade: string;
+  quantidade: number;
+  precoUnitario: number;
+  descontoPct: number;
+  descontoMaximoPermitidoPct: number;
+  usaAtacado: boolean;
+  estoqueDisponivel?: number;
+}
+
+export interface CartState {
+  operationUuid: string;
+  cliente: Cliente | null;
+  tipo: 'PEDIDO' | 'ORCAMENTO';
+  idPgto: number | null;
+  pgtoDescricao: string;
+  parcelas: number;
+  observacoes: string;
+  gerenteAprovador?: string;
+  motivoLiberacaoDesconto?: string;
+  itens: CartItem[];
+}
+
+export interface OrderValidationIssue {
+  severity: 'ERROR' | 'WARNING';
+  code: string;
+  message: string;
+  idProd?: number | null;
+}
+
+export interface OrderRevalidationResult {
+  isValid: boolean;
+  requiresManagerApproval: boolean;
+  subtotalRecalculado: number;
+  descontoTotal: number;
+  totalRecalculado: number;
+  issues: OrderValidationIssue[];
+}
+
+export type OrderQueueStatus = 'rascunho' | 'pendente' | 'confirmado' | 'rejeitado';
+
+export interface LocalOrder {
+  operationUuid: string;
+  idEmp: number;
+  idVen: number;
+  idCli: number;
+  clienteNome: string;
+  tipo: 'PEDIDO' | 'ORCAMENTO' | string;
+  status: OrderQueueStatus;
+  idPgto?: number | null;
+  pgtoDescricao?: string | null;
+  parcelas: number;
+  observacoes?: string | null;
+  subtotal: number;
+  vrDesconto: number;
+  perDesconto: number;
+  vrTotal: number;
+  itens: CartItem[];
+  ultimaRevalidacao?: OrderRevalidationResult | null;
+  erpPedidoId?: string | null;
+  erpMensagem?: string | null;
+  erpIntegrado: boolean;
+  createdAtUtc: string;
+  updatedAtUtc: string;
+  syncedAtUtc?: string | null;
+  offlineOnly?: boolean;
+}
+
+export interface SyncErrorLog {
+  id: number;
+  operationUuid: string;
+  attemptedAtUtc: string;
+  errorCode: string;
+  errorMessage: string;
+}
+
+export interface AdminErpConfigView {
+  host: string;
+  port: number;
+  database: string;
+  username: string;
+  hasPassword: boolean;
+  empresaId: number;
+  erpWriteEnabled: boolean;
+  nereusIntermediaryBaseUrl: string;
+}
+
+export interface ErpDiagnostics {
+  connected: boolean;
+  latencyMs: number;
+  postgresVersion?: string | null;
+  readOnlyEnforced: boolean;
+  erpWriteEnabled: boolean;
+  empresasAtivas: number;
+  clientesTotal: number;
+  vendedoresAtivos: number;
+  produtosEmpresa: number;
+  formasPagamentoAtivas: number;
+  pedidosHistorico: number;
+  errorMessage?: string | null;
+}
+
+export interface AuditLog {
+  id: number;
+  timestampUtc: string;
+  username: string;
+  role: string;
+  idEmp: number;
+  idVen: number;
+  action: string;
+  resource: string;
+  details: string;
+}
