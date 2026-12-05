@@ -74,6 +74,11 @@ $targetDb = Join-Path $dataDir "wdtech_local.db"
 $devDb = Join-Path $WorkspaceDir "backend\WdtechForcaVendas.Api\local-data\wdtech_local.db"
 if (-not (Test-Path $targetDb) -and (Test-Path $devDb)) {
     Copy-Item $devDb $targetDb -Force
+    $devKeys = Join-Path $WorkspaceDir "backend\WdtechForcaVendas.Api\local-data\wdtech_runtime_keys.json"
+    $targetKeys = Join-Path $dataDir "wdtech_runtime_keys.json"
+    if (-not (Test-Path $targetKeys) -and (Test-Path $devKeys)) {
+        Copy-Item $devKeys $targetKeys -Force
+    }
 }
 
 # Grava appsettings.Production.json com caminhos permanentes (sem credenciais)
