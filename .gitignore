@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+*.dump
+*.backup
+*.bak
+*.sql.gz
+backups/
+Backups/
+logs/
+diagnosticos/
+appsettings.Local.json
+node_modules/
+dist/
+bin/
+obj/
