@@ -195,4 +195,39 @@ public class SecurityAndIntegrationTests : IClassFixture<WebApplicationFactory<P
         Assert.Contains("ERP_WRITE_DISABLED", syncBody);
         Assert.Contains("\"integrated\":false", syncBody);
     }
+
+    [Fact]
+    public async Task LoginRateLimiter_BlocksExcessiveFailedAttemptsWith429()
+    {
+        var client = _factory.CreateClient();
+        var targetUser = $"brute_test_{Guid.NewGuid():N}";
+
+        for (var i = 0; i < 5; i++)
+        {
+            var resp = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest(targetUser, "SenhaIncorreta!"));
+            Assert.Equal(HttpStatusCode.Unauthorized, resp.StatusCode);
+        }
+
+        // 6ª tentativa deve retornar 429 Too Many Requests
+        var blocked = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest(targetUser, "SenhaIncorreta!"));
+        Assert.Equal(HttpStatusCode.TooManyRequests, blocked.StatusCode);
+        Assert.True(blocked.Headers.Contains("Retry-After"));
+    }
+
+    [Fact]
+    public void LoginRateLimiter_ResetsAfterSuccess()
+    {
+        var limiter = new LoginRateLimiter();
+        const string key = "login:127.0.0.1:tester";
+
+        for (var i = 0; i < 4; i++)
+        {
+            var (locked, _) = limiter.RecordFailure(key);
+            Assert.False(locked);
+        }
+
+        limiter.Reset(key);
+        var (allowed, _) = limiter.Check(key);
+        Assert.True(allowed);
+    }
 }

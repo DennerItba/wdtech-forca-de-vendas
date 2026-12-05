@@ -67,6 +67,7 @@ builder.Services.AddSingleton(appOptions);
 builder.Services.AddSingleton(initialErpConfig);
 builder.Services.AddSingleton(new CredentialProtector(appOptions.ConfigEncryptionKey));
 builder.Services.AddSingleton<OrderConcurrencyGuard>();
+builder.Services.AddSingleton<LoginRateLimiter>();
 builder.Services.AddSingleton<JwtTokenService>();
 builder.Services.AddSingleton<LocalOperationalDb>();
 builder.Services.AddSingleton<AnsgReadOnlyRepository>();
@@ -125,6 +126,8 @@ builder.Services.AddCors(options =>
         policy.WithOrigins(
                 "http://localhost:5173",
                 "http://127.0.0.1:5173",
+                "http://localhost:5174",
+                "http://127.0.0.1:5174",
                 "http://localhost:4173",
                 "capacitor://localhost",
                 "https://localhost")

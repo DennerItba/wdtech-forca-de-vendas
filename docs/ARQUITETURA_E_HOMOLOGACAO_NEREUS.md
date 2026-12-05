@@ -13,10 +13,14 @@
 
 ## 2. Segurança e Controle de Escrita no ERP (`ERP_WRITE_ENABLED=false`)
 
-- Todas as consultas ao PostgreSQL ANSG são executadas com `SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY;` e consultas SQL **100% parametrizadas**.
-- As credenciais do PostgreSQL permanecem **exclusivamente no backend local**, cifradas em repouso com **AES-256-GCM** (`CredentialProtector`). A API nunca retorna senhas ao frontend.
+- Todas as consultas ao PostgreSQL ANSG utilizam usuário dedicado exclusivamente para leitura (`wdtech_ro`, `NOSUPERUSER`, `default_transaction_read_only = on`), transação `READ ONLY` e SQL **100% parametrizado**.
+- As credenciais do PostgreSQL permanecem **exclusivamente no backend local**, cifradas em repouso com **AES-256-GCM** (`CredentialProtector`). As chaves JWT e AES não possuem padrão estático no código — são resolvidas por variável de ambiente forte ou geradas aleatoriamente em `local-data/` (fora do Git).
+- Proteção contra força bruta (`LoginRateLimiter`): bloqueio HTTP `429 Too Many Requests` após 5 falhas consecutivas de autenticação ou liberação gerencial em janela de 5 minutos.
+- Segregação rigorosa por empresa e vendedor em clientes, histórico de compras, pedidos locais, erros de sincronização e auditoria.
+- Liberações gerenciais de desconto são vinculadas no servidor ao `OperationUuid`, empresa, vendedor, percentual máximo autorizado e prazo de validade (2h), com consumo único ao finalizar o pedido.
+- Prevenção de duplicidade em envios/sincronizações simultâneas via lock por `OperationUuid` (`OrderConcurrencyGuard`) e transação SQLite `BEGIN IMMEDIATE`.
 - A flag de segurança `ERP_WRITE_ENABLED` é `false` por padrão. Enquanto não estiver homologada a integração com o Nereus:
-  - Pedidos e orçamentos são montados, revalidados comercialmente (preço, estoque, desconto máximo, bloqueio/limite do cliente) e salvos localmente com identificador **UUID** (idempotência e prevenção de duplicidade).
+  - Pedidos e orçamentos são montados, revalidados comercialmente (preço, estoque, desconto máximo, bloqueio/limite do cliente) e salvos localmente com identificador **UUID**.
   - Qualquer tentativa de sincronização retorna HTTP `423 Locked` com código `ERP_WRITE_DISABLED`, preservando o pedido como `pendente` (`erpIntegrado: false`) — **nunca simulando confirmação de integração**.
 
 ## 3. Checklist de Homologação da Integração com o Nereus (Fase 6)

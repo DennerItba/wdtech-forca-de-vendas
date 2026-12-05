@@ -65,6 +65,12 @@ public sealed class PedidosController(
             verifiedApproval: approval);
         var (order, wasDuplicate) = localDb.UpsertLocalOrder(request, idEmp, idVen, revalidation);
 
+        // Consome a liberação gerencial ao finalizar o pedido (impede reutilização indevida)
+        if (!request.SalvarComoRascunho && !wasDuplicate && approval is not null && revalidation.IsValid)
+        {
+            localDb.ConsumeDiscountApproval(approval.Id, order.OperationUuid);
+        }
+
         localDb.AddAudit(username, role, idEmp, idVen,
             wasDuplicate ? "ORDER_DUPLICATE_PREVENTED" : "ORDER_SAVED_LOCAL",
             $"pedido:{order.OperationUuid}",
@@ -93,7 +99,11 @@ public sealed class PedidosController(
         if (order.ErpIntegrado || order.Status == "confirmado")
             return Ok(new { order, integrated = true, wasDuplicate = true, message = "Pedido já confirmado anteriormente." });
 
-        var approval = localDb.GetValidDiscountApproval(order.OperationUuid, idEmp, order.IdVen);
+        var approval = localDb.GetValidDiscountApproval(
+            order.OperationUuid,
+            idEmp,
+            order.IdVen,
+            allowConsumedForSameOrder: true);
         var revalReq = new CreateLocalOrderRequest(
             order.OperationUuid,
             order.IdCli,
@@ -165,5 +175,8 @@ public sealed class PedidosController(
 
     [HttpGet("erros-sincronizacao")]
     public ActionResult<IReadOnlyList<SyncErrorLogDto>> ListarErros([FromQuery] int limit = 50)
-        => Ok(localDb.ListSyncErrors(Math.Clamp(limit, 1, 200)));
+    {
+        var (idEmp, idVen, isPriv, _, _) = GetContext();
+        return Ok(localDb.ListSyncErrors(idEmp, isPriv, idVen, Math.Clamp(limit, 1, 200)));
+    }
 }

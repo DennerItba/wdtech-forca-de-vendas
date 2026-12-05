@@ -127,13 +127,26 @@ public sealed class LocalOperationalDb
                 max_approved_discount_pct REAL NOT NULL,
                 reason TEXT NOT NULL,
                 created_at_utc TEXT NOT NULL,
-                expires_at_utc TEXT NOT NULL
+                expires_at_utc TEXT NOT NULL,
+                consumed_at_utc TEXT NULL
             );
 
             CREATE INDEX IF NOT EXISTS idx_discount_approvals_lookup
                 ON discount_approvals(operation_uuid, id_emp, requested_by_ven);
             """;
         cmd.ExecuteNonQuery();
+
+        // Migração segura caso o banco local já exista sem a coluna consumed_at_utc
+        try
+        {
+            using var alter = conn.CreateCommand();
+            alter.CommandText = "ALTER TABLE discount_approvals ADD COLUMN consumed_at_utc TEXT NULL;";
+            alter.ExecuteNonQuery();
+        }
+        catch (SqliteException)
+        {
+            // Coluna já existe
+        }
 
         SeedDefaultUsers(conn);
         SeedInitialErpConfig(conn);
@@ -304,22 +317,40 @@ public sealed class LocalOperationalDb
             reason.Trim(), now, expires);
     }
 
-    public DiscountApprovalRecord? GetValidDiscountApproval(string operationUuid, long idEmp, long requestedByVen)
+    public DiscountApprovalRecord? GetValidDiscountApproval(
+        string operationUuid,
+        long idEmp,
+        long requestedByVen,
+        bool allowConsumedForSameOrder = false)
     {
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            SELECT id, operation_uuid, id_emp, requested_by_ven,
-                   approved_by_username, approved_by_nome,
-                   max_approved_discount_pct, reason, created_at_utc, expires_at_utc
-              FROM discount_approvals
-             WHERE operation_uuid = $uuid
-               AND id_emp = $emp
-               AND requested_by_ven = $ven
-               AND expires_at_utc >= $now
-             ORDER BY id DESC
-             LIMIT 1;
-            """;
+        cmd.CommandText = allowConsumedForSameOrder
+            ? """
+              SELECT id, operation_uuid, id_emp, requested_by_ven,
+                     approved_by_username, approved_by_nome,
+                     max_approved_discount_pct, reason, created_at_utc, expires_at_utc
+                FROM discount_approvals
+               WHERE operation_uuid = $uuid
+                 AND id_emp = $emp
+                 AND requested_by_ven = $ven
+                 AND expires_at_utc >= $now
+               ORDER BY id DESC
+               LIMIT 1;
+              """
+            : """
+              SELECT id, operation_uuid, id_emp, requested_by_ven,
+                     approved_by_username, approved_by_nome,
+                     max_approved_discount_pct, reason, created_at_utc, expires_at_utc
+                FROM discount_approvals
+               WHERE operation_uuid = $uuid
+                 AND id_emp = $emp
+                 AND requested_by_ven = $ven
+                 AND consumed_at_utc IS NULL
+                 AND expires_at_utc >= $now
+               ORDER BY id DESC
+               LIMIT 1;
+              """;
         cmd.Parameters.AddWithValue("$uuid", operationUuid.Trim());
         cmd.Parameters.AddWithValue("$emp", idEmp);
         cmd.Parameters.AddWithValue("$ven", requestedByVen);
@@ -339,6 +370,23 @@ public sealed class LocalOperationalDb
             r.GetString(7),
             DateTime.Parse(r.GetString(8)).ToUniversalTime(),
             DateTime.Parse(r.GetString(9)).ToUniversalTime());
+    }
+
+    public bool ConsumeDiscountApproval(long approvalId, string operationUuid)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE discount_approvals
+               SET consumed_at_utc = $now
+             WHERE id = $id
+               AND operation_uuid = $uuid
+               AND consumed_at_utc IS NULL;
+            """;
+        cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        cmd.Parameters.AddWithValue("$id", approvalId);
+        cmd.Parameters.AddWithValue("$uuid", operationUuid.Trim());
+        return cmd.ExecuteNonQuery() > 0;
     }
 
     public (LocalOrderDto Order, bool WasDuplicate) UpsertLocalOrder(
@@ -570,16 +618,29 @@ public sealed class LocalOperationalDb
         cmd.ExecuteNonQuery();
     }
 
-    public IReadOnlyList<SyncErrorLogDto> ListSyncErrors(int limit = 50)
+    public IReadOnlyList<SyncErrorLogDto> ListSyncErrors(long idEmp, bool isPrivileged, long idVen, int limit = 50)
     {
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            SELECT id, operation_uuid, attempted_at_utc, error_code, error_message
-              FROM sync_error_log
-             ORDER BY id DESC
-             LIMIT $lim;
-            """;
+        cmd.CommandText = isPrivileged
+            ? """
+              SELECT e.id, e.operation_uuid, e.attempted_at_utc, e.error_code, e.error_message
+                FROM sync_error_log e
+                INNER JOIN local_orders o ON o.operation_uuid = e.operation_uuid
+               WHERE o.id_emp = $emp
+               ORDER BY e.id DESC
+               LIMIT $lim;
+              """
+            : """
+              SELECT e.id, e.operation_uuid, e.attempted_at_utc, e.error_code, e.error_message
+                FROM sync_error_log e
+                INNER JOIN local_orders o ON o.operation_uuid = e.operation_uuid
+               WHERE o.id_emp = $emp AND o.id_ven = $ven
+               ORDER BY e.id DESC
+               LIMIT $lim;
+              """;
+        cmd.Parameters.AddWithValue("$emp", idEmp);
+        if (!isPrivileged) cmd.Parameters.AddWithValue("$ven", idVen);
         cmd.Parameters.AddWithValue("$lim", limit);
         var list = new List<SyncErrorLogDto>();
         using var r = cmd.ExecuteReader();
@@ -614,16 +675,25 @@ public sealed class LocalOperationalDb
         cmd.ExecuteNonQuery();
     }
 
-    public IReadOnlyList<AuditLogDto> ListAuditLogs(int limit = 100)
+    public IReadOnlyList<AuditLogDto> ListAuditLogs(long idEmp, bool includeAllCompanies, int limit = 100)
     {
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            SELECT id, timestamp_utc, username, role, id_emp, id_ven, action, resource, details
-              FROM audit_log
-             ORDER BY id DESC
-             LIMIT $lim;
-            """;
+        cmd.CommandText = includeAllCompanies
+            ? """
+              SELECT id, timestamp_utc, username, role, id_emp, id_ven, action, resource, details
+                FROM audit_log
+               ORDER BY id DESC
+               LIMIT $lim;
+              """
+            : """
+              SELECT id, timestamp_utc, username, role, id_emp, id_ven, action, resource, details
+                FROM audit_log
+               WHERE id_emp = $emp
+               ORDER BY id DESC
+               LIMIT $lim;
+              """;
+        if (!includeAllCompanies) cmd.Parameters.AddWithValue("$emp", idEmp);
         cmd.Parameters.AddWithValue("$lim", limit);
         var list = new List<AuditLogDto>();
         using var r = cmd.ExecuteReader();

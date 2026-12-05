@@ -9,8 +9,14 @@ namespace WdtechForcaVendas.Api.Controllers;
 
 [ApiController]
 [Route("api/auth")]
-public sealed class AuthController(LocalOperationalDb localDb, JwtTokenService jwtService) : ControllerBase
+public sealed class AuthController(
+    LocalOperationalDb localDb,
+    JwtTokenService jwtService,
+    LoginRateLimiter rateLimiter) : ControllerBase
 {
+    private string GetClientIp()
+        => HttpContext.Connection.RemoteIpAddress?.ToString() ?? "local";
+
     [HttpPost("login")]
     [AllowAnonymous]
     public ActionResult<LoginResponse> Login([FromBody] LoginRequest request)
@@ -18,13 +24,30 @@ public sealed class AuthController(LocalOperationalDb localDb, JwtTokenService j
         if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrWhiteSpace(request.Password))
             return BadRequest(new { message = "Usuário e senha são obrigatórios." });
 
+        var rateKey = $"login:{GetClientIp()}:{request.Username.Trim().ToLowerInvariant()}";
+        var (allowed, retryAfter) = rateLimiter.Check(rateKey);
+        if (!allowed)
+        {
+            Response.Headers.RetryAfter = retryAfter.ToString();
+            localDb.AddAudit(request.Username, "Anonymous", 0, 0, "LOGIN_RATE_LIMITED", "auth",
+                $"Bloqueio temporário por excesso de tentativas ({retryAfter}s restantes).");
+            return StatusCode(StatusCodes.Status429TooManyRequests, new
+            {
+                message = $"Muitas tentativas de login inválidas. Aguarde {retryAfter} segundos antes de tentar novamente.",
+                retryAfterSeconds = retryAfter
+            });
+        }
+
         var user = localDb.FindUserByUsername(request.Username);
         if (user is null || !CredentialProtector.VerifyPassword(request.Password, user.PasswordHash))
         {
-            localDb.AddAudit(request.Username, "Anonymous", 0, 0, "LOGIN_FAILED", "auth", "Credenciais inválidas");
+            var (lockedNow, lockSeconds) = rateLimiter.RecordFailure(rateKey);
+            localDb.AddAudit(request.Username, "Anonymous", 0, 0, "LOGIN_FAILED", "auth",
+                lockedNow ? $"Credenciais inválidas (conta/IP bloqueado por {lockSeconds}s)" : "Credenciais inválidas");
             return Unauthorized(new { message = "Usuário ou senha inválidos." });
         }
 
+        rateLimiter.Reset(rateKey);
         var (token, expiresAt) = jwtService.GenerateToken(user);
         localDb.AddAudit(user.Username, user.Role, user.IdEmp, user.IdVen, "LOGIN_SUCCESS", "auth", "Sessão iniciada");
 
@@ -64,14 +87,28 @@ public sealed class AuthController(LocalOperationalDb localDb, JwtTokenService j
         if (req.MaxDiscountPct <= 0 || req.MaxDiscountPct > 99)
             return BadRequest(new { message = "Percentual máximo de desconto inválido." });
 
+        var rateKey = $"override:{GetClientIp()}:{req.Username.Trim().ToLowerInvariant()}";
+        var (allowed, retryAfter) = rateLimiter.Check(rateKey);
+        if (!allowed)
+        {
+            Response.Headers.RetryAfter = retryAfter.ToString();
+            return StatusCode(StatusCodes.Status429TooManyRequests, new
+            {
+                message = $"Muitas tentativas inválidas de liberação gerencial. Aguarde {retryAfter} segundos.",
+                retryAfterSeconds = retryAfter
+            });
+        }
+
         var manager = localDb.FindUserByUsername(req.Username);
         if (manager is null
             || !CredentialProtector.VerifyPassword(req.Password, manager.PasswordHash)
             || manager.Role is not ("Admin" or "Gerente"))
         {
+            rateLimiter.RecordFailure(rateKey);
             return Unauthorized(new { message = "Credenciais gerenciais inválidas para liberação de desconto." });
         }
 
+        rateLimiter.Reset(rateKey);
         var requester = User.Identity?.Name ?? "desconhecido";
         var idEmp = long.Parse(User.FindFirstValue("id_emp") ?? "1");
         var idVen = long.Parse(User.FindFirstValue("id_ven") ?? "0");

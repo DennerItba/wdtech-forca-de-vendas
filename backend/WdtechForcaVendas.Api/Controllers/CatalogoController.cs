@@ -31,11 +31,19 @@ public sealed class CatalogoController(AnsgReadOnlyRepository ansgRepo, LocalOpe
 
     [HttpGet("empresas")]
     public async Task<ActionResult<IReadOnlyList<EmpresaDto>>> GetEmpresas(CancellationToken ct)
-        => Ok(await ansgRepo.GetEmpresasAsync(ct));
+    {
+        var (idEmp, _, isPriv) = GetScope();
+        var all = await ansgRepo.GetEmpresasAsync(ct);
+        return Ok(isPriv ? all : all.Where(e => e.IdEmp == idEmp).ToList());
+    }
 
     [HttpGet("vendedores")]
     public async Task<ActionResult<IReadOnlyList<VendedorDto>>> GetVendedores(CancellationToken ct)
-        => Ok(await ansgRepo.GetVendedoresAsync(ct));
+    {
+        var (_, idVen, isPriv) = GetScope();
+        var all = await ansgRepo.GetVendedoresAsync(ct);
+        return Ok(isPriv ? all : all.Where(v => v.IdVen == idVen).ToList());
+    }
 
     [HttpGet("clientes")]
     public async Task<ActionResult<PagedResult<ClienteDto>>> SearchClientes(

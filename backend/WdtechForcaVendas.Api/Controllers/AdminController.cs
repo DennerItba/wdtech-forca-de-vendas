@@ -84,5 +84,9 @@ public sealed class AdminController(
 
     [HttpGet("auditoria")]
     public ActionResult<IReadOnlyList<AuditLogDto>> GetAuditLogs([FromQuery] int limit = 100)
-        => Ok(localDb.ListAuditLogs(Math.Clamp(limit, 1, 200)));
+    {
+        var idEmp = long.TryParse(User.FindFirstValue("id_emp"), out var e) && e > 0 ? e : localDb.GetErpConfig().EmpresaId;
+        var isAdmin = User.IsInRole("Admin");
+        return Ok(localDb.ListAuditLogs(idEmp, includeAllCompanies: isAdmin, Math.Clamp(limit, 1, 200)));
+    }
 }
