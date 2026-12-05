@@ -79,8 +79,8 @@ export function IntegracoesMonitorPage() {
               {s?.protocolStatus ?? 'Carregando estado da integração...'}
             </h2>
             <p className="mt-1 text-xs text-sky-200/80">
-              Serviços Nereus detectados no host: anServer (3360/8888), anServerCRUD (3560), anReplicationServer (3460/8988).
-              Escrita bloqueada até homologação oficial do protocolo nativo.
+              Protocolo nativo identificado: anServer.exe (DataSnap REST :8888 / TDynamicServerModuleSession.CallMethodOnServerJSON • ProcPedido).
+              Escrita bloqueada em produção (ERP_WRITE_ENABLED=false).
             </p>
           </div>
         </div>

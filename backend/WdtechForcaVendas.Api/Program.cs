@@ -178,12 +178,18 @@ app.Run();
 
 static void LoadDotEnvIfPresent()
 {
-    var candidates = new[]
-    {
-        Path.Combine(Directory.GetCurrentDirectory(), ".env.local"),
-        Path.Combine(Directory.GetCurrentDirectory(), "..", ".env.local"),
-        Path.Combine(Directory.GetCurrentDirectory(), "..", "..", ".env.local")
-    };
+    if (string.Equals(Environment.GetEnvironmentVariable("WDTECH_SKIP_DOTENV"), "true", StringComparison.OrdinalIgnoreCase))
+        return;
+
+    var customEnvFile = Environment.GetEnvironmentVariable("WDTECH_ENV_FILE");
+    var candidates = !string.IsNullOrWhiteSpace(customEnvFile)
+        ? new[] { customEnvFile }
+        : new[]
+        {
+            Path.Combine(Directory.GetCurrentDirectory(), ".env.local"),
+            Path.Combine(Directory.GetCurrentDirectory(), "..", ".env.local"),
+            Path.Combine(Directory.GetCurrentDirectory(), "..", "..", ".env.local")
+        };
 
     foreach (var path in candidates)
     {

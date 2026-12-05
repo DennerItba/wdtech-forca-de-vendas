@@ -99,6 +99,18 @@ public sealed class PedidosController(
         if (order.ErpIntegrado || order.Status == "confirmado")
             return Ok(new { order, integrated = true, wasDuplicate = true, message = "Pedido já confirmado anteriormente." });
 
+        // Regra Sprint 5: Impedir reenvio manual ou automático enquanto não houver reconciliação com o ERP
+        if (order.Status == "resultado_desconhecido")
+        {
+            return Conflict(new
+            {
+                order,
+                integrated = false,
+                code = "RECONCILIATION_REQUIRED",
+                message = "Este pedido está em estado 'resultado_desconhecido'. Reenvio bloqueado até reconciliação administrativa com o ERP Nereus."
+            });
+        }
+
         var approval = localDb.GetValidDiscountApproval(
             order.OperationUuid,
             idEmp,
@@ -134,8 +146,36 @@ public sealed class PedidosController(
             return UnprocessableEntity(new { order = rejected, integrated = false, message = msg });
         }
 
-        // Aciona adaptador Nereus (respeita ERP_WRITE_ENABLED=false e NUNCA simula confirmação)
-        var integrationResult = await nereusAdapter.SendOrderAsync(order, ct);
+        // Marca persistente de envio em trânsito (proteção contra duplicidade em reinicialização da API)
+        if (!localDb.TryMarkOrderInFlight(order.OperationUuid))
+        {
+            return Conflict(new
+            {
+                order,
+                integrated = false,
+                code = "SYNC_ALREADY_IN_FLIGHT",
+                message = "Pedido já possui uma transmissão em andamento ou pendente de reconciliação."
+            });
+        }
+
+        NereusIntegrationResult integrationResult;
+        try
+        {
+            // Aciona adaptador Nereus (respeita ERP_WRITE_ENABLED=false e NUNCA simula confirmação)
+            integrationResult = await nereusAdapter.SendOrderAsync(order, ct);
+        }
+        catch
+        {
+            localDb.UpdateOrderIntegrationState(
+                order.OperationUuid,
+                "resultado_desconhecido",
+                null,
+                "Exceção inesperada durante a transmissão. Reconciliação obrigatória antes de reenviar.",
+                erpIntegrado: false,
+                revalidation: reval);
+            throw;
+        }
+
         localDb.RecordIntegrationAttempt(
             order.OperationUuid,
             order.IdEmp,
@@ -150,7 +190,13 @@ public sealed class PedidosController(
 
         if (!integrationResult.Accepted)
         {
-            var nextStatus = integrationResult.Outcome == "REJECTED_BUSINESS" ? "rejeitado" : "pendente";
+            var nextStatus = integrationResult.Outcome switch
+            {
+                "REJECTED_BUSINESS" => "rejeitado",
+                "OUTCOME_UNKNOWN_NO_RETRY" or "TIMEOUT" => "resultado_desconhecido",
+                _ => "pendente"
+            };
+
             localDb.UpdateOrderIntegrationState(
                 order.OperationUuid,
                 nextStatus,
@@ -166,9 +212,11 @@ public sealed class PedidosController(
             var updated = localDb.GetLocalOrder(order.OperationUuid, idEmp, isPriv, idVen)!;
             var statusCode = integrationResult.BlockedBySafetyFlag
                 ? StatusCodes.Status423Locked
-                : integrationResult.Outcome == "REJECTED_BUSINESS"
-                    ? StatusCodes.Status422UnprocessableEntity
-                    : StatusCodes.Status502BadGateway;
+                : nextStatus == "resultado_desconhecido"
+                    ? StatusCodes.Status409Conflict
+                    : integrationResult.Outcome == "REJECTED_BUSINESS"
+                        ? StatusCodes.Status422UnprocessableEntity
+                        : StatusCodes.Status502BadGateway;
 
             return StatusCode(statusCode, new
             {

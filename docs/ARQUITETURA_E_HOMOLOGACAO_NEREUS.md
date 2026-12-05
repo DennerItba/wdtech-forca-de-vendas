@@ -38,10 +38,20 @@
   - `vnd_pedido_integracao` contém `(id_pedido_integracao, id_pedido, id_emp, id_pdv, json, dt_ht_registro, criticas)` — atualmente com `0` registros no banco local.
   - Triggers ativas preservadas: `trg_vnd_pedido_gerar_log`, `trg_vnd_pedido_log_ae1` (`processa_logwithtoken()`), `trg_vnd_pedido_mobile_dupli` (`func_trg_vnd_pedido_mobile_dupli()`), `trg_vnd_pedido_verif_status` (`func_trg_vnd_pedido_verif_status()`).
 
-### Bloqueio técnico documentado para ativação da escrita nativa
-- O APK do aplicativo de balcão original e o respectivo documento de mapeamento de endpoints/autenticação/payload (`anServer` / `anServerCRUD` DMVC) **não foram localizados no workspace nem nos diretórios locais**, e `vnd_pedido_integracao` permanece vazia (0 amostras JSON).
-- Conforme as regras de segurança da Sprint 4, **não assumimos que o contrato HTTP/JSON genérico corresponde ao protocolo original do Nereus**, **não repetimos automaticamente requisições com resultado desconhecido** (`NereusIdempotencyVerified=false`) e **mantemos `ERP_WRITE_ENABLED=false`** em produção.
-- Para testes isolados de transmissão sem tocar no banco de produção, utilize `scripts/homologacao/start_homologacao_isolada.ps1`.
+### Mecanismo nativo de interoperabilidade identificado (Sprint 5)
+A partir dos serviços locais em `C:\Nereus\Server\` correlacionados com a análise de interoperabilidade autorizada do aplicativo de balcão original:
+- **Serviço intermediário principal:** `anServer.exe` (`anServer.ini`: `Http_Port=8888`, `Tcp_Port=3360`), operando sobre **Embarcadero Delphi DataSnap REST**.
+- **Serviços complementares:** `anServerCRUD.exe` (`Port=3560`, DMVC), `anReplicationServer.exe` (`3460`/`8988`) e `anProcessaLog.exe` (`processa_logwithtoken()`).
+- **Protocolo e endpoints DataSnap REST:**
+  - Base REST: `http://<SERVIDOR>:8888/datasnap/rest/TDynamicServerModuleSession/<Metodo>`
+  - **Autenticação autorizada:** HTTP `Authorization: Basic <base64(usuario:senha)>` (`DSRESTConnection`).
+  - **Envio de pedidos:** `TDynamicServerModuleSession.CallMethodOnServerJSON` invocando `ProcPedido` com objetos JSON (`TJSONObject` / `TJSONArray`) mapeados para `VND_PEDIDO`, `VND_PEDIDO_PROD`, `VND_PEDIDO_PGTO` e `VND_PEDIDO_ENT`.
+  - **Consultas tipadas:** `TDynamicServerModuleSession.SearchToXML` / `SearchToDBXReader` com envelope `TCriteria` (`C_MB_CG_EMP`, `C_MB_EQ_PROD`, `C_MB_FN_PES`, `C_MB_FN_PES_VEN`, `C_MB_FN_PGTO`, `C_MB_VND_PEDIDO_MAX`, `C_MB_VND_PEDIDO_PROD_MAX`, `C_MB_VND_PEDIDO_PGTO_MAX`, `C_MB_VND_PEDIDO_ENT`).
+- **Segurança da sincronização (Sprint 5):**
+  - Estado persistente `resultado_desconhecido` em `local_orders`: impede reenvio manual ou automático (HTTP `409 Conflict` / `RECONCILIATION_REQUIRED`) até reconciliação administrativa auditada (`POST /api/admin/integracoes/{uuid}/reconciliar`).
+  - Proteção contra duplicidade após reinicialização da API: marcação persistente `sync_in_flight_at_utc` recuperada automaticamente na inicialização para `resultado_desconhecido`.
+  - Ambiente de homologação isolado em `scripts/homologacao/start_homologacao_isolada.ps1` (`WDTECH_SKIP_DOTENV=true`, `local-data/homologacao/wdtech_homolog.db`, proibição de escrita em `ansg`).
+  - **`ERP_WRITE_ENABLED=false` mantido em produção.**
 
 ### Checklist antes de habilitar `ERP_WRITE_ENABLED=true`
 1. Obter/validar o mapeamento oficial de protocolo, endpoint e autenticação do serviço intermediário do Nereus (`NEREUS_INTERMEDIARY_URL`, `NEREUS_ORDER_PATH`, `NEREUS_AUTH_TOKEN`).

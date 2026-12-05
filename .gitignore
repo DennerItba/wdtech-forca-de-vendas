@@ -11,12 +11,15 @@ appsettings.Development.json
 # Internal ERP reports, reverse-engineering scripts, proprietary APKs & real data
 docs/ANSG_*.md
 docs/internal/
+Referencia/
+Referencias/
 scripts/map_ansg_readonly.py
 scripts/map_vnd_mobile_readonly.py
 scripts/get_vnd_trigger_defs.py
 *.apk
 *.aab
 *.ipa
+*.rar
 
 # Local operational databases & backups
 *.dump

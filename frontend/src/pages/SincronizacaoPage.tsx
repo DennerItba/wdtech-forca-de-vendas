@@ -28,6 +28,7 @@ const STATUS_META: Record<
   pendente: { label: 'Pendente (Fila)', tone: 'amber', icon: Clock },
   confirmado: { label: 'Confirmado ERP', tone: 'emerald', icon: CheckCircle2 },
   rejeitado: { label: 'Rejeitado', tone: 'rose', icon: AlertOctagon },
+  resultado_desconhecido: { label: 'Reconciliação Obrigatória', tone: 'rose', icon: ShieldAlert },
 };
 
 export function SincronizacaoPage({ isOnline }: SincronizacaoPageProps) {
@@ -210,13 +211,20 @@ export function SincronizacaoPage({ isOnline }: SincronizacaoPageProps) {
                         <Button
                           size="sm"
                           variant="secondary"
-                          disabled={!isOnline || syncingUuid === order.operationUuid || order.erpIntegrado}
+                          disabled={
+                            !isOnline ||
+                            syncingUuid === order.operationUuid ||
+                            order.erpIntegrado ||
+                            order.status === 'resultado_desconhecido'
+                          }
                           onClick={() => handleSyncToErp(order.operationUuid)}
                         >
                           <RefreshCw
                             className={`h-3.5 w-3.5 ${syncingUuid === order.operationUuid ? 'animate-spin' : ''}`}
                           />
-                          Reprocessar / Integrar
+                          {order.status === 'resultado_desconhecido'
+                            ? 'Bloqueado (Reconciliar)'
+                            : 'Reprocessar / Integrar'}
                         </Button>
                       )}
                     </div>

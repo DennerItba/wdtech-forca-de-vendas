@@ -287,8 +287,14 @@ public sealed record IntegrationMonitorSummaryDto(
     int Pendentes,
     int Confirmados,
     int Rejeitados,
+    int ResultadosDesconhecidos,
     int TotalTentativas,
     int TentativasBloqueadas,
     int TentativasConfirmadas,
     int TentativasFalhas,
     DateTime? UltimaTentativaUtc);
+
+public sealed record ReconcileOrderRequest(
+    string Acao, // CONFIRMAR_ERP | LIBERAR_REENVIO
+    string? ErpPedidoId,
+    string Motivo);

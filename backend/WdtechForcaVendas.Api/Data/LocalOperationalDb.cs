@@ -92,7 +92,8 @@ public sealed class LocalOperationalDb
                 erp_integrado INTEGER NOT NULL DEFAULT 0,
                 created_at_utc TEXT NOT NULL,
                 updated_at_utc TEXT NOT NULL,
-                synced_at_utc TEXT NULL
+                synced_at_utc TEXT NULL,
+                sync_in_flight_at_utc TEXT NULL
             );
 
             CREATE INDEX IF NOT EXISTS idx_local_orders_emp_ven ON local_orders(id_emp, id_ven, status);
@@ -154,17 +155,28 @@ public sealed class LocalOperationalDb
             """;
         cmd.ExecuteNonQuery();
 
-        // Migração segura caso o banco local já exista sem a coluna consumed_at_utc
-        try
+        // Migração segura caso o banco local já exista sem as colunas novas
+        foreach (var alterSql in new[]
         {
-            using var alter = conn.CreateCommand();
-            alter.CommandText = "ALTER TABLE discount_approvals ADD COLUMN consumed_at_utc TEXT NULL;";
-            alter.ExecuteNonQuery();
-        }
-        catch (SqliteException)
+            "ALTER TABLE discount_approvals ADD COLUMN consumed_at_utc TEXT NULL;",
+            "ALTER TABLE local_orders ADD COLUMN sync_in_flight_at_utc TEXT NULL;"
+        })
         {
-            // Coluna já existe
+            try
+            {
+                using var alter = conn.CreateCommand();
+                alter.CommandText = alterSql;
+                alter.ExecuteNonQuery();
+            }
+            catch (SqliteException)
+            {
+                // Coluna já existe
+            }
         }
+
+        // Proteção contra duplicidade após reinicialização/crash da API:
+        // Qualquer pedido interrompido em trânsito (sync_in_flight_at_utc != NULL) passa a 'resultado_desconhecido'
+        RecoverInterruptedInFlightOrders(conn);
 
         SeedDefaultUsers(conn);
         SeedInitialErpConfig(conn);
@@ -590,6 +602,56 @@ public sealed class LocalOperationalDb
             r.IsDBNull(1) ? 0 : r.GetInt32(1));
     }
 
+    private static void RecoverInterruptedInFlightOrders(SqliteConnection conn)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE local_orders
+               SET status = 'resultado_desconhecido',
+                   sync_in_flight_at_utc = NULL,
+                   erp_mensagem = 'Transmissão interrompida por reinicialização da API. Reenvio bloqueado até reconciliação no ERP Nereus.',
+                   updated_at_utc = $now
+             WHERE sync_in_flight_at_utc IS NOT NULL
+               AND erp_integrado = 0
+               AND status <> 'confirmado';
+            """;
+        cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        cmd.ExecuteNonQuery();
+    }
+
+    public bool TryMarkOrderInFlight(string operationUuid)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE local_orders
+               SET sync_in_flight_at_utc = $now,
+                   updated_at_utc = $now
+             WHERE operation_uuid = $uuid
+               AND sync_in_flight_at_utc IS NULL
+               AND erp_integrado = 0
+               AND status IN ('pendente', 'rascunho');
+            """;
+        cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        cmd.Parameters.AddWithValue("$uuid", operationUuid.Trim());
+        return cmd.ExecuteNonQuery() == 1;
+    }
+
+    public void ClearOrderInFlight(string operationUuid)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE local_orders
+               SET sync_in_flight_at_utc = NULL,
+                   updated_at_utc = $now
+             WHERE operation_uuid = $uuid;
+            """;
+        cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        cmd.Parameters.AddWithValue("$uuid", operationUuid.Trim());
+        cmd.ExecuteNonQuery();
+    }
+
     public void UpdateOrderIntegrationState(
         string operationUuid,
         string status,
@@ -606,6 +668,7 @@ public sealed class LocalOperationalDb
                    erp_pedido_id = COALESCE($erpid, erp_pedido_id),
                    erp_mensagem = $msg,
                    erp_integrado = $int,
+                   sync_in_flight_at_utc = NULL,
                    revalidation_json = COALESCE($reval, revalidation_json),
                    updated_at_utc = $now,
                    synced_at_utc = CASE WHEN $int = 1 THEN $now ELSE synced_at_utc END
@@ -758,7 +821,7 @@ public sealed class LocalOperationalDb
         AppOptions appOptions)
     {
         using var conn = OpenConnection();
-        int totalOrd = 0, rasc = 0, pend = 0, conf = 0, rej = 0;
+        int totalOrd = 0, rasc = 0, pend = 0, conf = 0, rej = 0, unk = 0;
         using (var cmd = conn.CreateCommand())
         {
             cmd.CommandText = includeAllCompanies
@@ -767,7 +830,8 @@ public sealed class LocalOperationalDb
                          COALESCE(SUM(CASE WHEN status='rascunho' THEN 1 ELSE 0 END), 0),
                          COALESCE(SUM(CASE WHEN status='pendente' THEN 1 ELSE 0 END), 0),
                          COALESCE(SUM(CASE WHEN status='confirmado' THEN 1 ELSE 0 END), 0),
-                         COALESCE(SUM(CASE WHEN status='rejeitado' THEN 1 ELSE 0 END), 0)
+                         COALESCE(SUM(CASE WHEN status='rejeitado' THEN 1 ELSE 0 END), 0),
+                         COALESCE(SUM(CASE WHEN status='resultado_desconhecido' THEN 1 ELSE 0 END), 0)
                     FROM local_orders;
                   """
                 : """
@@ -775,7 +839,8 @@ public sealed class LocalOperationalDb
                          COALESCE(SUM(CASE WHEN status='rascunho' THEN 1 ELSE 0 END), 0),
                          COALESCE(SUM(CASE WHEN status='pendente' THEN 1 ELSE 0 END), 0),
                          COALESCE(SUM(CASE WHEN status='confirmado' THEN 1 ELSE 0 END), 0),
-                         COALESCE(SUM(CASE WHEN status='rejeitado' THEN 1 ELSE 0 END), 0)
+                         COALESCE(SUM(CASE WHEN status='rejeitado' THEN 1 ELSE 0 END), 0),
+                         COALESCE(SUM(CASE WHEN status='resultado_desconhecido' THEN 1 ELSE 0 END), 0)
                     FROM local_orders
                    WHERE id_emp = $emp;
                   """;
@@ -788,6 +853,7 @@ public sealed class LocalOperationalDb
                 pend = r.GetInt32(2);
                 conf = r.GetInt32(3);
                 rej = r.GetInt32(4);
+                unk = r.GetInt32(5);
             }
         }
 
@@ -844,6 +910,7 @@ public sealed class LocalOperationalDb
             Pendentes: pend,
             Confirmados: conf,
             Rejeitados: rej,
+            ResultadosDesconhecidos: unk,
             TotalTentativas: totalAtt,
             TentativasBloqueadas: blocked,
             TentativasConfirmadas: confirmedAtt,

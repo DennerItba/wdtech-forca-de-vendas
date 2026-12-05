@@ -173,6 +173,9 @@ public sealed class AdminController(
                 continue;
             }
 
+            if (!localDb.TryMarkOrderInFlight(fresh.OperationUuid))
+                continue;
+
             var result = await nereusAdapter.SendOrderAsync(fresh, ct);
             processed++;
 
@@ -196,11 +199,20 @@ public sealed class AdminController(
             else if (result.BlockedBySafetyFlag)
             {
                 blocked++;
+                localDb.UpdateOrderIntegrationState(fresh.OperationUuid, "pendente", null, result.Message, false, reval);
+                localDb.LogSyncError(fresh.OperationUuid, result.Code, result.Message);
+            }
+            else if (result.Outcome is "OUTCOME_UNKNOWN_NO_RETRY" or "TIMEOUT")
+            {
+                failed++;
+                localDb.UpdateOrderIntegrationState(fresh.OperationUuid, "resultado_desconhecido", null, result.Message, false, reval);
                 localDb.LogSyncError(fresh.OperationUuid, result.Code, result.Message);
             }
             else
             {
                 failed++;
+                var st = result.Outcome == "REJECTED_BUSINESS" ? "rejeitado" : "pendente";
+                localDb.UpdateOrderIntegrationState(fresh.OperationUuid, st, null, result.Message, false, reval);
                 localDb.LogSyncError(fresh.OperationUuid, result.Code, result.Message);
             }
         }
@@ -226,5 +238,51 @@ public sealed class AdminController(
                 ? $"Reprocessamento concluído: {confirmed} confirmado(s), {rejected} rejeitado(s) na revalidação, {failed} falha(s)."
                 : $"Reprocessamento bloqueado pela trava de segurança (ERP_WRITE_ENABLED=false). {blocked} pedido(s) preservados na fila local, {rejected} rejeitado(s) na revalidação."
         });
+    }
+
+    [HttpPost("integracoes/{operationUuid}/reconciliar")]
+    public async Task<ActionResult<object>> ReconcileUnknownOrder(
+        string operationUuid,
+        [FromBody] ReconcileOrderRequest req,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(req.Motivo))
+            return BadRequest(new { message = "Informe o motivo da reconciliação para fins de auditoria." });
+
+        using var _lock = await concurrencyGuard.AcquireAsync(operationUuid, ct);
+
+        var idEmp = long.TryParse(User.FindFirstValue("id_emp"), out var e) && e > 0 ? e : localDb.GetErpConfig().EmpresaId;
+        var order = localDb.GetLocalOrder(operationUuid, idEmp, isPrivileged: true, idVen: 0);
+        if (order is null)
+            return NotFound(new { message = "Pedido não encontrado para esta empresa." });
+
+        if (order.Status != "resultado_desconhecido")
+            return BadRequest(new { message = $"Somente pedidos em 'resultado_desconhecido' exigem reconciliação (status atual: {order.Status})." });
+
+        var username = User.Identity?.Name ?? "admin";
+        var role = User.FindFirstValue(ClaimTypes.Role) ?? "Admin";
+
+        if (string.Equals(req.Acao, "CONFIRMAR_ERP", StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(req.ErpPedidoId))
+                return BadRequest(new { message = "Informe o identificador real do pedido no ERP Nereus (ErpPedidoId)." });
+
+            var msg = $"Reconciliado manualmente por {username}: confirmado no Nereus sob ID {req.ErpPedidoId.Trim()}. Motivo: {req.Motivo}";
+            localDb.UpdateOrderIntegrationState(order.OperationUuid, "confirmado", req.ErpPedidoId.Trim(), msg, erpIntegrado: true);
+            localDb.AddAudit(username, role, idEmp, order.IdVen, "ORDER_RECONCILED_CONFIRMED", $"pedido:{order.OperationUuid}", msg);
+        }
+        else if (string.Equals(req.Acao, "LIBERAR_REENVIO", StringComparison.OrdinalIgnoreCase))
+        {
+            var msg = $"Reconciliado manualmente por {username}: confirmado ausente no Nereus e liberado para fila pendente. Motivo: {req.Motivo}";
+            localDb.UpdateOrderIntegrationState(order.OperationUuid, "pendente", null, msg, erpIntegrado: false);
+            localDb.AddAudit(username, role, idEmp, order.IdVen, "ORDER_RECONCILED_RETRY_ALLOWED", $"pedido:{order.OperationUuid}", msg);
+        }
+        else
+        {
+            return BadRequest(new { message = "Ação inválida. Use CONFIRMAR_ERP ou LIBERAR_REENVIO." });
+        }
+
+        var updated = localDb.GetLocalOrder(order.OperationUuid, idEmp, isPrivileged: true, idVen: 0)!;
+        return Ok(new { order = updated, message = updated.ErpMensagem });
     }
 }

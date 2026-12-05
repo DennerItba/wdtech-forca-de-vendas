@@ -292,4 +292,34 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
         var attemptsResp = await client.GetAsync("/api/admin/integracoes/tentativas");
         attemptsResp.EnsureSuccessStatusCode();
     }
+
+    [Fact]
+    public void RestartRecovery_TransitionsInFlightOrderToResultadoDesconhecido()
+    {
+        var tempDb = Path.Combine(Path.GetTempPath(), $"wdtech_restart_{Guid.NewGuid():N}.db");
+        var opts = new AppOptions { LocalDatabasePath = tempDb };
+        var protector = new WdtechForcaVendas.Api.Security.CredentialProtector("strong-test-key-restart-recovery-2026!!");
+        var erpCfg = new ErpConnectionConfig();
+
+        var opUuid = Guid.NewGuid().ToString();
+        var req = new CreateLocalOrderRequest(
+            opUuid, 1, "Cliente Restart", "PEDIDO", 1, "PIX", 1, "Teste crash", false, null, null,
+            [new OrderItemInputDto(10, "Prod", null, "UN", 1, 20m, 0, 5, false)]);
+        var reval = new OrderRevalidationResultDto(true, false, 20m, 0m, 20m, []);
+
+        var db1 = new WdtechForcaVendas.Api.Data.LocalOperationalDb(opts, protector, erpCfg);
+        db1.UpsertLocalOrder(req, 1, 1, reval);
+        Assert.True(db1.TryMarkOrderInFlight(opUuid));
+        // Segunda tentativa concorrente enquanto in-flight deve ser bloqueada
+        Assert.False(db1.TryMarkOrderInFlight(opUuid));
+
+        // Simula reinicialização da API abrindo nova instância sobre o mesmo SQLite
+        var db2 = new WdtechForcaVendas.Api.Data.LocalOperationalDb(opts, protector, erpCfg);
+        var recovered = db2.GetLocalOrder(opUuid, 1, isPrivileged: true, idVen: 1);
+
+        Assert.NotNull(recovered);
+        Assert.Equal("resultado_desconhecido", recovered!.Status);
+        Assert.False(recovered.ErpIntegrado);
+        Assert.False(db2.TryMarkOrderInFlight(opUuid)); // Não pode ser reenviado sem reconciliação!
+    }
 }

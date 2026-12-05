@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
+  Download,
   LayoutDashboard,
   LogOut,
   Moon,
@@ -60,6 +61,16 @@ export default function App() {
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [offlinePgtos, setOfflinePgtos] = useState<FormaPagamento[]>([]);
+  const [installPrompt, setInstallPrompt] = useState<{ prompt: () => Promise<void> } | null>(null);
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as unknown as { prompt: () => Promise<void> });
+    };
+    window.addEventListener('beforeinstallprompt', handler);
+    return () => window.removeEventListener('beforeinstallprompt', handler);
+  }, []);
 
   // Tema claro/escuro
   useEffect(() => {
@@ -332,6 +343,19 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2">
+            {installPrompt && (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={async () => {
+                  await installPrompt.prompt();
+                  setInstallPrompt(null);
+                }}
+              >
+                <Download className="h-3.5 w-3.5" />
+                Instalar PWA
+              </Button>
+            )}
             <Badge tone={isOnline ? 'emerald' : 'amber'}>
               {isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
               {isOnline ? 'Online' : 'Offline'}

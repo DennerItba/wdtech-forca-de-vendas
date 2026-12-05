@@ -157,7 +157,12 @@ export interface OrderRevalidationResult {
   issues: OrderValidationIssue[];
 }
 
-export type OrderQueueStatus = 'rascunho' | 'pendente' | 'confirmado' | 'rejeitado';
+export type OrderQueueStatus =
+  | 'rascunho'
+  | 'pendente'
+  | 'confirmado'
+  | 'rejeitado'
+  | 'resultado_desconhecido';
 
 export interface LocalOrder {
   operationUuid: string;
@@ -259,6 +264,7 @@ export interface IntegrationMonitorSummary {
   pendentes: number;
   confirmados: number;
   rejeitados: number;
+  resultadosDesconhecidos: number;
   totalTentativas: number;
   tentativasBloqueadas: number;
   tentativasConfirmadas: number;
