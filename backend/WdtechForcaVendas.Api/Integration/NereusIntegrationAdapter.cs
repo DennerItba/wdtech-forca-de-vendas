@@ -195,21 +195,25 @@ public sealed class NereusIntegrationAdapter(
                         PayloadJson: payloadJson);
                 }
 
-                // Caso 4: Falha transitória (5xx / 408 / 429) — retry com backoff exponencial
-                if (attempt <= maxRetries)
+                // Caso 4: Falha transitória / resultado desconhecido (5xx / 408 / 429)
+                // Regra Sprint 4: NÃO repetir automaticamente sem comprovação formal de idempotência no Nereus!
+                if (options.NereusIdempotencyVerified && attempt <= maxRetries)
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(200 * attempt), ct);
                     continue;
                 }
 
                 sw.Stop();
+                var unknownNoRetry = !options.NereusIdempotencyVerified && statusCode >= 500;
                 return new NereusIntegrationResult(
                     Accepted: false,
                     BlockedBySafetyFlag: false,
                     DuplicateReconciled: false,
-                    Outcome: "ERROR_TRANSPORT",
-                    Code: body?.ErrorCode ?? $"NEREUS_HTTP_{statusCode}",
-                    Message: body?.Message ?? $"Falha no serviço intermediário Nereus após {attempt} tentativa(s) (HTTP {statusCode}).",
+                    Outcome: unknownNoRetry ? "OUTCOME_UNKNOWN_NO_RETRY" : "ERROR_TRANSPORT",
+                    Code: body?.ErrorCode ?? (unknownNoRetry ? "NEREUS_OUTCOME_UNKNOWN" : $"NEREUS_HTTP_{statusCode}"),
+                    Message: body?.Message ?? (unknownNoRetry
+                        ? $"Resultado desconhecido (HTTP {statusCode}). Reenvio automático bloqueado porque a idempotência no Nereus ainda não foi comprovada."
+                        : $"Falha no serviço intermediário Nereus após {attempt} tentativa(s) (HTTP {statusCode})."),
                     ErpPedidoId: null,
                     HttpStatusCode: statusCode,
                     DurationMs: sw.ElapsedMilliseconds,
@@ -218,20 +222,23 @@ public sealed class NereusIntegrationAdapter(
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                if (attempt <= maxRetries)
+                if (options.NereusIdempotencyVerified && attempt <= maxRetries)
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(200 * attempt), ct);
                     continue;
                 }
 
                 sw.Stop();
+                var noRetry = !options.NereusIdempotencyVerified;
                 return new NereusIntegrationResult(
                     Accepted: false,
                     BlockedBySafetyFlag: false,
                     DuplicateReconciled: false,
-                    Outcome: "TIMEOUT",
-                    Code: "NEREUS_TIMEOUT",
-                    Message: $"Timeout ({timeoutSec}s) ao comunicar com o serviço intermediário Nereus após {attempt} tentativa(s).",
+                    Outcome: noRetry ? "OUTCOME_UNKNOWN_NO_RETRY" : "TIMEOUT",
+                    Code: noRetry ? "NEREUS_TIMEOUT_NO_RETRY" : "NEREUS_TIMEOUT",
+                    Message: noRetry
+                        ? $"Timeout ({timeoutSec}s) com resultado desconhecido. Reenvio automático desabilitado até comprovação de idempotência no Nereus."
+                        : $"Timeout ({timeoutSec}s) ao comunicar com o serviço intermediário Nereus após {attempt} tentativa(s).",
                     ErpPedidoId: null,
                     HttpStatusCode: StatusCodes.Status504GatewayTimeout,
                     DurationMs: sw.ElapsedMilliseconds,
@@ -240,20 +247,23 @@ public sealed class NereusIntegrationAdapter(
             }
             catch (HttpRequestException ex)
             {
-                if (attempt <= maxRetries)
+                if (options.NereusIdempotencyVerified && attempt <= maxRetries)
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(200 * attempt), ct);
                     continue;
                 }
 
                 sw.Stop();
+                var noRetry = !options.NereusIdempotencyVerified;
                 return new NereusIntegrationResult(
                     Accepted: false,
                     BlockedBySafetyFlag: false,
                     DuplicateReconciled: false,
-                    Outcome: "ERROR_TRANSPORT",
-                    Code: "NEREUS_UNREACHABLE",
-                    Message: $"Serviço intermediário Nereus inacessível após {attempt} tentativa(s): {ex.Message}",
+                    Outcome: noRetry ? "OUTCOME_UNKNOWN_NO_RETRY" : "ERROR_TRANSPORT",
+                    Code: noRetry ? "NEREUS_NETWORK_NO_RETRY" : "NEREUS_UNREACHABLE",
+                    Message: noRetry
+                        ? $"Falha de rede com resultado desconhecido ({ex.Message}). Reenvio automático desabilitado até comprovação de idempotência no Nereus."
+                        : $"Serviço intermediário Nereus inacessível após {attempt} tentativa(s): {ex.Message}",
                     ErpPedidoId: null,
                     HttpStatusCode: StatusCodes.Status503ServiceUnavailable,
                     DurationMs: sw.ElapsedMilliseconds,

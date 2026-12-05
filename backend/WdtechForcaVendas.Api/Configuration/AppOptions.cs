@@ -14,6 +14,11 @@ public sealed class AppOptions
     public string NereusAuthToken { get; set; } = string.Empty;
     public int NereusTimeoutSeconds { get; set; } = 15;
     public int NereusMaxRetries { get; set; } = 2;
+    /// <summary>
+    /// Somente true quando a idempotência no serviço intermediário Nereus for formalmente comprovada.
+    /// Enquanto false, falhas com resultado desconhecido (timeout/rede/5xx) NUNCA são repetidas automaticamente.
+    /// </summary>
+    public bool NereusIdempotencyVerified { get; set; } = false;
 }
 
 public sealed class ErpConnectionConfig

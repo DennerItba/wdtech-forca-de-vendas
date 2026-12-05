@@ -212,7 +212,34 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
     }
 
     [Fact]
-    public async Task Adapter_RetriesTransient503_AndHandlesTimeoutCleanly()
+    public async Task Adapter_DoesNotRetryUnknownOutcome_WhenIdempotencyNotVerified()
+    {
+        var handler = new StubHttpHandler((_, _) =>
+            throw new TaskCanceledException("Simulated timeout with unknown outcome"));
+
+        var adapter = new NereusIntegrationAdapter(
+            new AppOptions
+            {
+                ErpWriteEnabled = true,
+                NereusIntermediaryBaseUrl = "http://homolog-isolado.local",
+                NereusOrderPath = "/api/pedidos",
+                NereusMaxRetries = 2,
+                NereusTimeoutSeconds = 2,
+                NereusIdempotencyVerified = false
+            },
+            new StubHttpClientFactory(handler),
+            NullLogger<NereusIntegrationAdapter>.Instance);
+
+        var res = await adapter.SendOrderAsync(BuildSampleOrder(), CancellationToken.None);
+
+        Assert.False(res.Accepted);
+        Assert.Equal("OUTCOME_UNKNOWN_NO_RETRY", res.Outcome);
+        Assert.Equal("NEREUS_TIMEOUT_NO_RETRY", res.Code);
+        Assert.Equal(1, handler.CallCount); // ZERO retries quando idempotência não foi comprovada!
+    }
+
+    [Fact]
+    public async Task Adapter_RetriesTransientTimeout_OnlyWhenIdempotencyExplicitlyVerified()
     {
         var handler = new StubHttpHandler((_, _) =>
             throw new TaskCanceledException("Simulated timeout"));
@@ -224,7 +251,8 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
                 NereusIntermediaryBaseUrl = "http://homolog-isolado.local",
                 NereusOrderPath = "/api/pedidos",
                 NereusMaxRetries = 2,
-                NereusTimeoutSeconds = 2
+                NereusTimeoutSeconds = 2,
+                NereusIdempotencyVerified = true
             },
             new StubHttpClientFactory(handler),
             NullLogger<NereusIntegrationAdapter>.Instance);
@@ -234,7 +262,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
         Assert.False(res.Accepted);
         Assert.Equal("TIMEOUT", res.Outcome);
         Assert.Equal("NEREUS_TIMEOUT", res.Code);
-        Assert.Equal(3, handler.CallCount); // 1 inicial + 2 retries
+        Assert.Equal(3, handler.CallCount); // 1 inicial + 2 retries somente com idempotência comprovada
     }
 
     [Fact]

@@ -25,11 +25,12 @@
 
 ## 3. Diagnóstico e Checklist de Homologação Nereus (Sprint 3)
 
-### Achados técnicos locais (somente leitura)
-- **Serviços Nereus detectados no host local (`C:\Nereus`)**:
-  - `anServer` (portas TCP `3360` e `8888`)
-  - `anServerCRUD` (porta TCP `3560`)
-  - `anReplicationServer` (portas TCP `3460` e `8988`)
+### Achados técnicos locais (somente leitura — Sprints 3 e 4)
+- **Serviços e binários Nereus identificados em `C:\Nereus\Server\`**:
+  - `anServer.exe` (`anServer.ini`: `Tcp_Port=3360`, `Http_Port=8888`, arquitetura Delphi DataSnap / FireDAC)
+  - `anServerCRUD.exe` (`anServerCRUD.ini`: `Port=3560`, família `anServerDMVCCrud` — Delphi MVC Framework)
+  - `anReplicationServer.exe` (portas TCP `3460` e `8988`)
+  - `anProcessaLog.exe` (processamento de logs/tokens `processa_logwithtoken()`)
 - **Estrutura real de pedidos no ANSG (`vnd_pedido`, `vnd_pedido_prod`, `vnd_pedido_pgto`, `vnd_pedido_integracao`)**:
   - Valores reais de `vnd_pedido.tipo`: `DAV` (pedidos), `ORC` (orçamentos), `PRE`, `DAV-OS`.
   - Valores reais de `vnd_pedido.status`: `ABERTO`, `FECHADO`, `ABORTADO`, `CANCELADO`, `INUTILIZADO`.
@@ -38,8 +39,9 @@
   - Triggers ativas preservadas: `trg_vnd_pedido_gerar_log`, `trg_vnd_pedido_log_ae1` (`processa_logwithtoken()`), `trg_vnd_pedido_mobile_dupli` (`func_trg_vnd_pedido_mobile_dupli()`), `trg_vnd_pedido_verif_status` (`func_trg_vnd_pedido_verif_status()`).
 
 ### Bloqueio técnico documentado para ativação da escrita nativa
-- A especificação oficial do protocolo/endpoints e autenticação do aplicativo Android de balcão original (comunicação com `anServer` / `anServerCRUD`) **não está presente no workspace atual**, e `vnd_pedido_integracao` não possui amostras de payload JSON gravadas.
-- Conforme as regras de segurança, **nenhum endpoint ou regra comercial foi inventado** e **`ERP_WRITE_ENABLED=false` permanece ativo**.
+- O APK do aplicativo de balcão original e o respectivo documento de mapeamento de endpoints/autenticação/payload (`anServer` / `anServerCRUD` DMVC) **não foram localizados no workspace nem nos diretórios locais**, e `vnd_pedido_integracao` permanece vazia (0 amostras JSON).
+- Conforme as regras de segurança da Sprint 4, **não assumimos que o contrato HTTP/JSON genérico corresponde ao protocolo original do Nereus**, **não repetimos automaticamente requisições com resultado desconhecido** (`NereusIdempotencyVerified=false`) e **mantemos `ERP_WRITE_ENABLED=false`** em produção.
+- Para testes isolados de transmissão sem tocar no banco de produção, utilize `scripts/homologacao/start_homologacao_isolada.ps1`.
 
 ### Checklist antes de habilitar `ERP_WRITE_ENABLED=true`
 1. Obter/validar o mapeamento oficial de protocolo, endpoint e autenticação do serviço intermediário do Nereus (`NEREUS_INTERMEDIARY_URL`, `NEREUS_ORDER_PATH`, `NEREUS_AUTH_TOKEN`).

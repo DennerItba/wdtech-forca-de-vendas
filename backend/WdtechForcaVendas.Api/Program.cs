@@ -58,7 +58,11 @@ var appOptions = new AppOptions
         ?? builder.Configuration["App:NereusAuthToken"]
         ?? string.Empty,
     NereusTimeoutSeconds = int.TryParse(Environment.GetEnvironmentVariable("NEREUS_TIMEOUT_SECONDS"), out var ts) ? ts : 15,
-    NereusMaxRetries = int.TryParse(Environment.GetEnvironmentVariable("NEREUS_MAX_RETRIES"), out var mr) ? mr : 2
+    NereusMaxRetries = int.TryParse(Environment.GetEnvironmentVariable("NEREUS_MAX_RETRIES"), out var mr) ? mr : 2,
+    NereusIdempotencyVerified = string.Equals(
+        Environment.GetEnvironmentVariable("NEREUS_IDEMPOTENCY_VERIFIED") ?? builder.Configuration["App:NereusIdempotencyVerified"],
+        "true",
+        StringComparison.OrdinalIgnoreCase)
 };
 
 var initialErpConfig = new ErpConnectionConfig
