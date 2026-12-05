@@ -14,6 +14,9 @@ public class SecurityAndIntegrationTests : IClassFixture<WebApplicationFactory<P
 
     public SecurityAndIntegrationTests(WebApplicationFactory<Program> factory)
     {
+        Environment.SetEnvironmentVariable("WDTECH_SKIP_DOTENV", "true");
+        Environment.SetEnvironmentVariable("PGHOST", null);
+        Environment.SetEnvironmentVariable("PGDATABASE", null);
         var tempDb = Path.Combine(Path.GetTempPath(), $"wdtech_test_{Guid.NewGuid():N}.db");
         _factory = factory.WithWebHostBuilder(builder =>
         {
