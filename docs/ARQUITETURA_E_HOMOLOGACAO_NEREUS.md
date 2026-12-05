@@ -1,0 +1,40 @@
+# WDTECH Força de Vendas — Arquitetura, Segurança e Homologação Nereus
+
+> **Marca:** WDTECH  
+> **Produto:** WDTECH Força de Vendas  
+> **Slogan:** *A tecnologia em suas mãos.*
+
+## 1. Arquitetura Multiplataforma
+
+- **Frontend (`frontend/`)**: React + TypeScript + Vite + Tailwind CSS + Shadcn UI + TanStack Query + IndexedDB (`idb`) + PWA (`vite-plugin-pwa`) + Capacitor (Android/iOS) + Leitor de código de barras pela câmera (`html5-qrcode`).
+  - Em **tablets e desktops**, o catálogo digital e o carrinho persistente operam lado a lado em tela dividida.
+  - Em **smartphones**, a navegação utiliza barra inferior adaptativa com indicador de itens no carrinho.
+- **Backend (`backend/WdtechForcaVendas.Api/`)**: C# / .NET 10 LTS + ASP.NET Core Web API + Npgsql + SQLite local + Autenticação JWT + RBAC (`Admin`, `Gerente`, `Vendedor`) + Swagger/OpenAPI + Serilog + suporte nativo a **Serviço Windows**.
+
+## 2. Segurança e Controle de Escrita no ERP (`ERP_WRITE_ENABLED=false`)
+
+- Todas as consultas ao PostgreSQL ANSG são executadas com `SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY;` e consultas SQL **100% parametrizadas**.
+- As credenciais do PostgreSQL permanecem **exclusivamente no backend local**, cifradas em repouso com **AES-256-GCM** (`CredentialProtector`). A API nunca retorna senhas ao frontend.
+- A flag de segurança `ERP_WRITE_ENABLED` é `false` por padrão. Enquanto não estiver homologada a integração com o Nereus:
+  - Pedidos e orçamentos são montados, revalidados comercialmente (preço, estoque, desconto máximo, bloqueio/limite do cliente) e salvos localmente com identificador **UUID** (idempotência e prevenção de duplicidade).
+  - Qualquer tentativa de sincronização retorna HTTP `423 Locked` com código `ERP_WRITE_DISABLED`, preservando o pedido como `pendente` (`erpIntegrado: false`) — **nunca simulando confirmação de integração**.
+
+## 3. Checklist de Homologação da Integração com o Nereus (Fase 6)
+
+Antes de habilitar `ERP_WRITE_ENABLED=true`:
+1. Identificar e validar o serviço intermediário nativo utilizado pelo aplicativo de balcão do Nereus (protocolo, autenticação e endpoint de homologação).
+2. Validar o preenchimento de `vnd_pedido_integracao` e a compatibilidade com os gatilhos nativos (`func_trg_vnd_pedido_mobile_dupli` e `func_trg_vnd_pedido_verif_status`).
+3. Confirmar que o Nereus permanece integralmente responsável pelo processamento comercial, baixa de estoque e emissão fiscal.
+4. Executar pedido piloto em ambiente de homologação e auditar idempotência por `OperationUuid`.
+
+## 4. Acesso Externo Seguro (Cloudflare Tunnel)
+
+- Utilize `infra/cloudflare/config.template.yml` para expor **exclusivamente** a API local via HTTPS.
+- **Nunca** exponha a porta `5432` (PostgreSQL) para a internet.
+- Publique externamente somente após conclusão dos testes de segurança e rotação das chaves `JWT_SECRET` e `CONFIG_ENCRYPTION_KEY`.
+
+## 5. Backups Automatizados
+
+- Execução local: `powershell -ExecutionPolicy Bypass -File scripts\backup\backup_wdtech.ps1`
+- Teste de integridade e restauração: `powershell -ExecutionPolicy Bypass -File scripts\backup\test_restore_wdtech.ps1`
+- Diretório padrão: `C:\WDTECH\ForcaVendas\Backups` (fora do repositório Git).
