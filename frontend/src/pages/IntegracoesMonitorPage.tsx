@@ -5,11 +5,15 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Cloud,
+  Database,
+  HardDrive,
   Lock,
   RefreshCw,
   Server,
   ShieldAlert,
   ShieldCheck,
+  Users,
 } from 'lucide-react';
 import { Badge, Button, Card } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
@@ -29,6 +33,12 @@ export function IntegracoesMonitorPage() {
   const [outcomeFilter, setOutcomeFilter] = useState<string>('ALL');
   const [reprocessing, setReprocessing] = useState(false);
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
+
+  const panelQuery = useQuery({
+    queryKey: ['admin-system-panel'],
+    queryFn: api.getAdminPanel,
+    refetchInterval: 20_000,
+  });
 
   const summaryQuery = useQuery({
     queryKey: ['admin-integration-summary'],
@@ -58,6 +68,7 @@ export function IntegracoesMonitorPage() {
     }
   };
 
+  const p = panelQuery.data;
   const s = summaryQuery.data;
   const attempts = (attemptsQuery.data ?? []).filter(
     (a) => outcomeFilter === 'ALL' || a.outcome === outcomeFilter
@@ -100,6 +111,73 @@ export function IntegracoesMonitorPage() {
         <div className="flex items-center gap-2 rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs text-amber-300">
           <ShieldAlert className="h-4 w-4 shrink-0" />
           <span>{bannerMsg}</span>
+        </div>
+      )}
+
+      {/* Painel Administrativo Executivo (Sprint 7) */}
+      {p && (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <Card className="p-3.5">
+            <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+              <span>Status API / Versão</span>
+              <Activity className="h-4 w-4 text-emerald-400" />
+            </div>
+            <p className="mt-1.5 text-base font-extrabold text-emerald-400">{p.apiStatus}</p>
+            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+              v{p.appVersion} • {Math.floor(p.uptimeSeconds / 60)} min online
+            </p>
+          </Card>
+
+          <Card className="p-3.5">
+            <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+              <span>PostgreSQL ANSG</span>
+              <Database className={`h-4 w-4 ${p.postgresConnected ? 'text-emerald-400' : 'text-rose-400'}`} />
+            </div>
+            <p className={`mt-1.5 text-base font-extrabold ${p.postgresConnected ? 'text-emerald-400' : 'text-rose-400'}`}>
+              {p.postgresConnected ? 'Conectado' : 'Desconectado'}
+            </p>
+            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+              {p.postgresUser || '—'} ({p.postgresLatencyMs}ms)
+            </p>
+          </Card>
+
+          <Card className="p-3.5">
+            <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+              <span>Serviço Nereus</span>
+              <Server className={`h-4 w-4 ${p.nereusServiceDetected ? 'text-sky-400' : 'text-amber-400'}`} />
+            </div>
+            <p className="mt-1.5 text-base font-extrabold text-sky-400">
+              {p.nereusServiceDetected ? 'anServer Ativo' : 'Não detectado'}
+            </p>
+            <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">{p.nereusProtocol}</p>
+          </Card>
+
+          <Card className="p-3.5">
+            <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+              <span>Cloudflare Tunnel</span>
+              <Cloud className={`h-4 w-4 ${p.cloudflareTunnelActive ? 'text-emerald-400' : 'text-amber-400'}`} />
+            </div>
+            <p className="mt-1.5 text-base font-extrabold">
+              {p.cloudflareTunnelActive ? 'Ativo (HTTPS)' : p.cloudflareInstalled ? 'Instalado (Inativo)' : 'Não instalado'}
+            </p>
+            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+              Usuários ativos: {p.usuariosAtivos}
+            </p>
+          </Card>
+
+          <Card className="p-3.5">
+            <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+              <span>Último Backup</span>
+              <HardDrive className="h-4 w-4 text-cyan-400" />
+            </div>
+            <p className="mt-1.5 text-sm font-extrabold text-cyan-400">
+              {p.lastBackupUtc ? new Date(p.lastBackupUtc).toLocaleString('pt-BR') : 'Sem backup'}
+            </p>
+            <p className="mt-0.5 flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+              <Users className="h-3 w-3" />
+              {p.lastBackupEncrypted ? 'Criptografado (AES-256)' : 'Local'} • Reconc.: {p.pedidosReconciliacao}
+            </p>
+          </Card>
         </div>
       )}
 

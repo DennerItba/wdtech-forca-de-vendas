@@ -1,18 +1,26 @@
-# Template de configuração Cloudflare Tunnel — WDTECH Força de Vendas
-# IMPORTANTE:
-# 1. NUNCA exponha a porta 5432 (PostgreSQL) neste túnel.
-# 2. Publique externamente SOMENTE após concluir os testes de segurança e homologação.
-# 3. Substitua <TUNNEL_UUID>, <CAMINHO_CREDENCIAIS> e <DOMINIO_OFICIAL> localmente.
+# Template de configuração Cloudflare Tunnel — WDTECH Força de Vendas (Sprint 7)
+# SEGURANÇA OBRIGATÓRIA:
+# 1. NUNCA exponha PostgreSQL (5432), DataSnap anServer (8888/3360) ou anServerCRUD (3560).
+# 2. NUNCA exponha /swagger publicamente (bloqueado abaixo e desabilitado em Production).
+# 3. Não abra portas no roteador — o túnel funciona exclusivamente por conexão de saída HTTPS.
+# 4. Ative o túnel SOMENTE após aprovação dos testes de segurança e autorização expressa do responsável.
 
 tunnel: <TUNNEL_UUID>
 credentials-file: C:\WDTECH\ForcaVendas\Cloudflare\<TUNNEL_UUID>.json
 
 ingress:
-  # API local ASP.NET Core (.NET 10) protegida por JWT + RBAC por empresa/vendedor
-  - hostname: vendas-api.<DOMINIO_OFICIAL>
+  # Bloqueia explicitamente Swagger na borda Cloudflare
+  - hostname: vendas.<DOMINIO_PERSONALIZADO>
+    path: ^/swagger.*
+    service: http_status:404
+
+  # Aplicativo PWA + API .NET 10 unificados (HTTPS gerenciado pela Cloudflare)
+  - hostname: vendas.<DOMINIO_PERSONALIZADO>
     service: http://127.0.0.1:5080
     originRequest:
       noTLSVerify: false
       connectTimeout: 10s
-  # Fallback obrigatório: bloqueia qualquer outro host/rota
+      httpHostHeader: vendas.<DOMINIO_PERSONALIZADO>
+
+  # Catch-all obrigatório: recusa qualquer outro domínio ou rota
   - service: http_status:404

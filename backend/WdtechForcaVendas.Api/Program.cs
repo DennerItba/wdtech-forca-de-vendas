@@ -20,12 +20,16 @@ builder.Host.UseWindowsService(options =>
 });
 
 // Serilog estruturado (console + arquivo rotativo local)
+var logsDir = Environment.GetEnvironmentVariable("WDTECH_LOGS_DIR")
+    ?? Path.Combine(Directory.GetCurrentDirectory(), "logs");
+Directory.CreateDirectory(logsDir);
+
 Log.Logger = new LoggerConfiguration()
     .MinimumLevel.Information()
     .Enrich.FromLogContext()
     .WriteTo.Console()
     .WriteTo.File(
-        path: Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "logs", "wdtech-api-.log"),
+        path: Path.Combine(logsDir, "wdtech-api-.log"),
         rollingInterval: RollingInterval.Day,
         retainedFileCountLimit: 30)
     .CreateLogger();
@@ -68,7 +72,14 @@ var appOptions = new AppOptions
     NereusIdempotencyVerified = string.Equals(
         Environment.GetEnvironmentVariable("NEREUS_IDEMPOTENCY_VERIFIED") ?? builder.Configuration["App:NereusIdempotencyVerified"],
         "true",
-        StringComparison.OrdinalIgnoreCase)
+        StringComparison.OrdinalIgnoreCase),
+    AllowDevSeed = builder.Environment.IsDevelopment()
+        || string.Equals(Environment.GetEnvironmentVariable("WDTECH_ALLOW_DEV_SEED") ?? builder.Configuration["App:AllowDevSeed"], "true", StringComparison.OrdinalIgnoreCase),
+    SwaggerEnabled = builder.Environment.IsDevelopment()
+        || string.Equals(Environment.GetEnvironmentVariable("SWAGGER_ENABLED") ?? builder.Configuration["App:SwaggerEnabled"], "true", StringComparison.OrdinalIgnoreCase),
+    BackupRootPath = Environment.GetEnvironmentVariable("WDTECH_BACKUP_ROOT")
+        ?? builder.Configuration["App:BackupRootPath"]
+        ?? @"C:\WDTECH\ForcaVendas\Backups"
 };
 
 var initialErpConfig = new ErpConnectionConfig
@@ -158,15 +169,32 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 
+// Cabeçalhos de segurança obrigatórios
+app.Use(async (context, next) =>
+{
+    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    context.Response.Headers["X-Frame-Options"] = "DENY";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    context.Response.Headers["Permissions-Policy"] = "camera=(self), geolocation=()";
+    await next();
+});
+
 app.UseSerilogRequestLogging();
 app.UseCors("LocalFrontend");
 
-app.UseSwagger();
-app.UseSwaggerUI(c =>
+// Swagger habilitado apenas em desenvolvimento ou quando explicitamente autorizado localmente (nunca via túnel público)
+if (appOptions.SwaggerEnabled)
 {
-    c.SwaggerEndpoint("/swagger/v1/swagger.json", "WDTECH Força de Vendas API v1");
-    c.RoutePrefix = "swagger";
-});
+    app.UseSwagger();
+    app.UseSwaggerUI(c =>
+    {
+        c.SwaggerEndpoint("/swagger/v1/swagger.json", "WDTECH Força de Vendas API v1");
+        c.RoutePrefix = "swagger";
+    });
+}
+
+app.UseDefaultFiles();
+app.UseStaticFiles();
 
 app.UseAuthentication();
 app.UseAuthorization();
@@ -174,12 +202,17 @@ app.UseAuthorization();
 app.MapGet("/api/health", (AppOptions opts) => Results.Ok(new
 {
     service = "WDTECH Força de Vendas API",
+    version = opts.AppVersion,
     status = "healthy",
     erpWriteEnabled = opts.ErpWriteEnabled,
+    uptimeSeconds = Math.Max(0, (long)(DateTime.UtcNow - opts.StartedAtUtc).TotalSeconds),
     timestampUtc = DateTime.UtcNow
 }));
 
 app.MapControllers();
+
+// Fallback SPA para servir o frontend React/PWA pelo mesmo endereço do serviço Windows
+app.MapFallbackToFile("index.html");
 
 app.Run();
 

@@ -1,5 +1,6 @@
 import type {
   AdminErpConfigView,
+  AdminSystemPanel,
   AuditLog,
   Cliente,
   ClienteHistoricoPedido,
@@ -187,6 +188,8 @@ export const api = {
     }),
 
   getAuditLogs: () => apiFetch<AuditLog[]>('/api/admin/auditoria?limit=50'),
+
+  getAdminPanel: () => apiFetch<AdminSystemPanel>('/api/admin/painel'),
 
   getIntegrationSummary: () => apiFetch<IntegrationMonitorSummary>('/api/admin/integracoes/resumo'),
 

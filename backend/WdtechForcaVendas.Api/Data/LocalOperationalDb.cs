@@ -12,9 +12,11 @@ public sealed class LocalOperationalDb
     private readonly string _connectionString;
     private readonly CredentialProtector _protector;
     private readonly ErpConnectionConfig _initialEnvConfig;
+    private readonly AppOptions _options;
 
     public LocalOperationalDb(AppOptions options, CredentialProtector protector, ErpConnectionConfig initialEnvConfig)
     {
+        _options = options;
         _protector = protector;
         _initialEnvConfig = initialEnvConfig;
 
@@ -189,28 +191,60 @@ public sealed class LocalOperationalDb
         var count = Convert.ToInt64(check.ExecuteScalar());
         if (count > 0) return;
 
-        var seeds = new[]
+        if (_options.AllowDevSeed)
         {
-            ("admin", "Admin@2026", "Administrador WDTECH", "Admin", 1L, _initialEnvConfig.EmpresaId),
-            ("gerente", "Gerente@2026", "Gerente Comercial", "Gerente", 1L, _initialEnvConfig.EmpresaId),
-            ("vendedor", "Vendas@2026", "Vendedor Externo", "Vendedor", 1L, _initialEnvConfig.EmpresaId),
-        };
+            var devSeeds = new[]
+            {
+                ("admin", "Admin@2026", "Administrador WDTECH", "Admin", 1L, _initialEnvConfig.EmpresaId),
+                ("gerente", "Gerente@2026", "Gerente Comercial", "Gerente", 1L, _initialEnvConfig.EmpresaId),
+                ("vendedor", "Vendas@2026", "Vendedor Externo", "Vendedor", 1L, _initialEnvConfig.EmpresaId),
+            };
 
-        foreach (var (username, pass, nome, role, idVen, idEmp) in seeds)
-        {
-            using var ins = conn.CreateCommand();
-            ins.CommandText = """
-                INSERT INTO app_users (username, password_hash, nome, role, id_ven, id_emp, ativo)
-                VALUES ($u, $p, $n, $r, $v, $e, 1);
-                """;
-            ins.Parameters.AddWithValue("$u", username);
-            ins.Parameters.AddWithValue("$p", CredentialProtector.HashPassword(pass));
-            ins.Parameters.AddWithValue("$n", nome);
-            ins.Parameters.AddWithValue("$r", role);
-            ins.Parameters.AddWithValue("$v", idVen);
-            ins.Parameters.AddWithValue("$e", idEmp);
-            ins.ExecuteNonQuery();
+            foreach (var (username, pass, nome, role, idVen, idEmp) in devSeeds)
+            {
+                InsertUser(conn, username, pass, nome, role, idVen, idEmp);
+            }
+            return;
         }
+
+        // Produção: elimina credenciais padrão estáticas; gera senha aleatória forte gravada apenas em local-data/
+        var adminUser = Environment.GetEnvironmentVariable("WDTECH_BOOTSTRAP_ADMIN_USER") ?? "wdtech_admin";
+        var adminPass = Environment.GetEnvironmentVariable("WDTECH_BOOTSTRAP_ADMIN_PASSWORD");
+        if (string.IsNullOrWhiteSpace(adminPass) || adminPass.Length < 12)
+        {
+            var bytes = System.Security.Cryptography.RandomNumberGenerator.GetBytes(18);
+            adminPass = Convert.ToBase64String(bytes).Replace('+', 'A').Replace('/', '9').Replace("=", "") + "!W9";
+            var dbDir = Path.GetDirectoryName(Path.GetFullPath(_options.LocalDatabasePath)) ?? Directory.GetCurrentDirectory();
+            var credFile = Path.Combine(dbDir, "initial_admin_credentials.txt");
+            File.WriteAllText(credFile,
+                $"Usuario={adminUser}{Environment.NewLine}SenhaInicial={adminPass}{Environment.NewLine}GeradoEmUtc={DateTime.UtcNow:O}{Environment.NewLine}Altere esta senha apos o primeiro acesso e remova este arquivo.{Environment.NewLine}");
+        }
+
+        InsertUser(conn, adminUser, adminPass, "Administrador WDTECH", "Admin", 1L, _initialEnvConfig.EmpresaId);
+    }
+
+    private static void InsertUser(SqliteConnection conn, string username, string pass, string nome, string role, long idVen, long idEmp)
+    {
+        using var ins = conn.CreateCommand();
+        ins.CommandText = """
+            INSERT INTO app_users (username, password_hash, nome, role, id_ven, id_emp, ativo)
+            VALUES ($u, $p, $n, $r, $v, $e, 1);
+            """;
+        ins.Parameters.AddWithValue("$u", username);
+        ins.Parameters.AddWithValue("$p", CredentialProtector.HashPassword(pass));
+        ins.Parameters.AddWithValue("$n", nome);
+        ins.Parameters.AddWithValue("$r", role);
+        ins.Parameters.AddWithValue("$v", idVen);
+        ins.Parameters.AddWithValue("$e", idEmp);
+        ins.ExecuteNonQuery();
+    }
+
+    public int CountActiveUsers()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(1) FROM app_users WHERE ativo = 1;";
+        return Convert.ToInt32(cmd.ExecuteScalar());
     }
 
     private void SeedInitialErpConfig(SqliteConnection conn)

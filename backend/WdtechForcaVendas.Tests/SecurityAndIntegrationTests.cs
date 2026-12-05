@@ -19,6 +19,7 @@ public class SecurityAndIntegrationTests : IClassFixture<WebApplicationFactory<P
         {
             builder.UseSetting("App:LocalDatabasePath", tempDb);
             builder.UseSetting("App:ErpWriteEnabled", "false");
+            builder.UseSetting("App:AllowDevSeed", "true");
         });
     }
 

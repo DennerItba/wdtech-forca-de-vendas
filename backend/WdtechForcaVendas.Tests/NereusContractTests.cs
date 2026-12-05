@@ -22,6 +22,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
         {
             builder.UseSetting("App:LocalDatabasePath", tempDb);
             builder.UseSetting("App:ErpWriteEnabled", "false");
+            builder.UseSetting("App:AllowDevSeed", "true");
         });
     }
 
@@ -290,6 +291,16 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
 
         var attemptsResp = await client.GetAsync("/api/admin/integracoes/tentativas");
         attemptsResp.EnsureSuccessStatusCode();
+
+        var panelResp = await client.GetAsync("/api/admin/painel");
+        panelResp.EnsureSuccessStatusCode();
+        Assert.Equal("nosniff", panelResp.Headers.GetValues("X-Content-Type-Options").First());
+        Assert.Equal("DENY", panelResp.Headers.GetValues("X-Frame-Options").First());
+        var panel = await panelResp.Content.ReadFromJsonAsync<AdminSystemPanelDto>();
+        Assert.NotNull(panel);
+        Assert.Equal("ONLINE", panel!.ApiStatus);
+        Assert.False(panel.ErpWriteEnabled);
+        Assert.True(panel.UsuariosAtivos >= 1);
     }
 
     [Fact]

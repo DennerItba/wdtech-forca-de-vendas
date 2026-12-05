@@ -1,13 +1,10 @@
 ﻿<#
 .SYNOPSIS
-    Teste automatizado de integridade e restauração de backup WDTECH.
-.DESCRIPTION
-    Valida os hashes SHA-256 do backup mais recente em C:\WDTECH\ForcaVendas\Backups,
-    verifica a integridade do ZIP do código-fonte e, quando presente, valida o dump
-    PostgreSQL via pg_restore --list sem sobrescrever o banco de produção.
+    Teste automatizado de integridade, descriptografia AES-256 e restauração de backup WDTECH.
 #>
 [CmdletBinding()]
 param(
+    [string]$InstallRoot = "C:\WDTECH\ForcaVendas",
     [string]$BackupRoot = "C:\WDTECH\ForcaVendas\Backups",
     [string]$BackupDir
 )
@@ -40,25 +37,57 @@ foreach ($line in Get-Content $manifest) {
 }
 Write-Host "[WDTECH Restore Test] SHA-256 OK ($checked arquivo(s) validados)."
 
-# 2. Teste de extração do código-fonte em pasta temporária
-$srcZip = Join-Path $BackupDir "source_code.zip"
-if (Test-Path $srcZip) {
-    $tmpRestore = Join-Path $env:TEMP ("wdtech_restore_test_" + (Get-Date -Format "yyyyMMdd_HHmmss"))
-    Expand-Archive -Path $srcZip -DestinationPath $tmpRestore -Force
-    $fileCount = (Get-ChildItem $tmpRestore -Recurse -File).Count
-    Remove-Item $tmpRestore -Recurse -Force
-    Write-Host "[WDTECH Restore Test] Restauração de código-fonte validada ($fileCount arquivos extraídos)."
-}
+# 2. Descriptografia AES-256 e extração em pasta temporária
+$encFile = Get-ChildItem $BackupDir -Filter "*.enc" | Select-Object -First 1
+if (-not $encFile) { throw "Arquivo criptografado (.enc) não encontrado em $BackupDir." }
 
-# 3. Verificação estrutural do dump PostgreSQL (sem gravar em produção)
-$dump = Get-ChildItem $BackupDir -Filter "*.dump" | Select-Object -First 1
-if ($dump) {
-    $pgRestore = Get-ChildItem "C:\Program Files\PostgreSQL\*\bin\pg_restore.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($pgRestore) {
-        $toc = & $pgRestore.FullName --list $dump.FullName
-        if ($LASTEXITCODE -ne 0) { throw "pg_restore --list falhou para $($dump.Name)" }
-        Write-Host "[WDTECH Restore Test] Dump PostgreSQL íntegro ($($toc.Count) entradas no catálogo)."
+$keyFile = Join-Path $InstallRoot "Keys\backup_aes256.key"
+if (-not (Test-Path $keyFile)) { throw "Chave AES-256 não encontrada em $keyFile." }
+$keyBytes = [System.IO.File]::ReadAllBytes($keyFile)
+
+$tmpZip = Join-Path $env:TEMP ("wdtech_dec_" + (Get-Date -Format "yyyyMMdd_HHmmss") + ".zip")
+$tmpRestore = Join-Path $env:TEMP ("wdtech_restore_test_" + (Get-Date -Format "yyyyMMdd_HHmmss"))
+
+try {
+    $inFs = [System.IO.File]::OpenRead($encFile.FullName)
+    try {
+        $iv = New-Object byte[] 16
+        $read = $inFs.Read($iv, 0, 16)
+        if ($read -ne 16) { throw "IV AES inválido no arquivo de backup." }
+
+        $aes = [System.Security.Cryptography.Aes]::Create()
+        $aes.KeySize = 256
+        $aes.Key = $keyBytes
+        $aes.IV = $iv
+        $aes.Mode = [System.Security.Cryptography.CipherMode]::CBC
+        $aes.Padding = [System.Security.Cryptography.PaddingMode]::PKCS7
+        try {
+            $crypto = New-Object System.Security.Cryptography.CryptoStream($inFs, $aes.CreateDecryptor(), [System.Security.Cryptography.CryptoStreamMode]::Read)
+            try {
+                $outFs = [System.IO.File]::Create($tmpZip)
+                try { $crypto.CopyTo($outFs) } finally { $outFs.Dispose() }
+            } finally { $crypto.Dispose() }
+        } finally { $aes.Dispose() }
+    } finally { $inFs.Dispose() }
+
+    Expand-Archive -Path $tmpZip -DestinationPath $tmpRestore -Force
+    $fileCount = (Get-ChildItem $tmpRestore -Recurse -File).Count
+    $hasLocalDb = Test-Path (Join-Path $tmpRestore "wdtech_local.db")
+    Write-Host "[WDTECH Restore Test] Descriptografia AES-256 OK | Arquivos restaurados: $fileCount | SQLite preservado: $hasLocalDb"
+
+    $dump = Get-ChildItem $tmpRestore -Filter "*.dump" | Select-Object -First 1
+    if ($dump) {
+        $pgRestore = Get-ChildItem "C:\Program Files\PostgreSQL\*\bin\pg_restore.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($pgRestore) {
+            $toc = & $pgRestore.FullName --list $dump.FullName
+            if ($LASTEXITCODE -ne 0) { throw "pg_restore --list falhou." }
+            Write-Host "[WDTECH Restore Test] Dump PostgreSQL íntegro ($($toc.Count) entradas)."
+        }
     }
 }
+finally {
+    Remove-Item $tmpZip -Force -ErrorAction SilentlyContinue
+    Remove-Item $tmpRestore -Recurse -Force -ErrorAction SilentlyContinue
+}
 
-Write-Host "[WDTECH Restore Test] APROVADO — Backup íntegro e pronto para restauração."
+Write-Host "[WDTECH Restore Test] APROVADO — Backup criptografado íntegro e restauração validada."

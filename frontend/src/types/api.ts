@@ -271,3 +271,29 @@ export interface IntegrationMonitorSummary {
   tentativasFalhas: number;
   ultimaTentativaUtc?: string | null;
 }
+
+export interface AdminSystemPanel {
+  apiStatus: string;
+  appVersion: string;
+  uptimeSeconds: number;
+  environmentName: string;
+  erpWriteEnabled: boolean;
+  swaggerEnabled: boolean;
+  postgresConnected: boolean;
+  postgresUser?: string | null;
+  postgresUsingSuperuser: boolean;
+  postgresLatencyMs: number;
+  nereusServiceDetected: boolean;
+  nereusProtocol: string;
+  cloudflareInstalled: boolean;
+  cloudflareTunnelActive: boolean;
+  lastBackupUtc?: string | null;
+  lastBackupEncrypted: boolean;
+  lastBackupName?: string | null;
+  pedidosPendentes: number;
+  pedidosConfirmados: number;
+  pedidosRejeitados: number;
+  pedidosReconciliacao: number;
+  falhasIntegracao: number;
+  usuariosAtivos: number;
+}

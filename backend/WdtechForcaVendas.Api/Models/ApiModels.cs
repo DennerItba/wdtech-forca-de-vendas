@@ -298,3 +298,28 @@ public sealed record ReconcileOrderRequest(
     string Acao, // CONFIRMAR_ERP | LIBERAR_REENVIO
     string? ErpPedidoId,
     string Motivo);
+
+public sealed record AdminSystemPanelDto(
+    string ApiStatus,
+    string AppVersion,
+    long UptimeSeconds,
+    string EnvironmentName,
+    bool ErpWriteEnabled,
+    bool SwaggerEnabled,
+    bool PostgresConnected,
+    string? PostgresUser,
+    bool PostgresUsingSuperuser,
+    long PostgresLatencyMs,
+    bool NereusServiceDetected,
+    string NereusProtocol,
+    bool CloudflareInstalled,
+    bool CloudflareTunnelActive,
+    DateTime? LastBackupUtc,
+    bool LastBackupEncrypted,
+    string? LastBackupName,
+    int PedidosPendentes,
+    int PedidosConfirmados,
+    int PedidosRejeitados,
+    int PedidosReconciliacao,
+    int FalhasIntegracao,
+    int UsuariosAtivos);

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -17,6 +18,7 @@ public sealed class AdminController(
     AnsgReadOnlyRepository ansgRepo,
     INereusIntegrationAdapter nereusAdapter,
     OrderConcurrencyGuard concurrencyGuard,
+    IWebHostEnvironment hostEnv,
     AppOptions appOptions) : ControllerBase
 {
     [HttpGet("erp-config")]
@@ -85,6 +87,64 @@ public sealed class AdminController(
     [HttpGet("diagnostico")]
     public async Task<ActionResult<ErpDiagnosticsDto>> GetDiagnostics(CancellationToken ct)
         => Ok(await ansgRepo.GetDiagnosticsAsync(ct));
+
+    [HttpGet("painel")]
+    public async Task<ActionResult<AdminSystemPanelDto>> GetSystemPanel(CancellationToken ct)
+    {
+        var idEmp = long.TryParse(User.FindFirstValue("id_emp"), out var e) && e > 0 ? e : localDb.GetErpConfig().EmpresaId;
+        var isAdmin = User.IsInRole("Admin");
+
+        var diag = await ansgRepo.GetDiagnosticsAsync(ct);
+        var summary = localDb.GetIntegrationMonitorSummary(idEmp, includeAllCompanies: isAdmin, appOptions);
+        var activeUsers = localDb.CountActiveUsers();
+
+        var nereusDetected = Process.GetProcessesByName("anServer").Length > 0;
+        var cfInstalled = System.IO.File.Exists(@"C:\Program Files (x86)\cloudflared\cloudflared.exe")
+            || System.IO.File.Exists(@"C:\Program Files\cloudflared\cloudflared.exe");
+        var cfActive = Process.GetProcessesByName("cloudflared").Length > 0;
+
+        DateTime? lastBackupUtc = null;
+        bool lastBackupEncrypted = false;
+        string? lastBackupName = null;
+        if (Directory.Exists(appOptions.BackupRootPath))
+        {
+            var latestDir = new DirectoryInfo(appOptions.BackupRootPath)
+                .GetDirectories()
+                .OrderByDescending(d => d.CreationTimeUtc)
+                .FirstOrDefault();
+            if (latestDir is not null)
+            {
+                lastBackupUtc = latestDir.CreationTimeUtc;
+                lastBackupName = latestDir.Name;
+                lastBackupEncrypted = latestDir.GetFiles("*.enc").Length > 0;
+            }
+        }
+
+        return Ok(new AdminSystemPanelDto(
+            ApiStatus: "ONLINE",
+            AppVersion: appOptions.AppVersion,
+            UptimeSeconds: Math.Max(0, (long)(DateTime.UtcNow - appOptions.StartedAtUtc).TotalSeconds),
+            EnvironmentName: hostEnv.EnvironmentName,
+            ErpWriteEnabled: appOptions.ErpWriteEnabled,
+            SwaggerEnabled: appOptions.SwaggerEnabled,
+            PostgresConnected: diag.Connected,
+            PostgresUser: diag.ConnectedDatabaseUser,
+            PostgresUsingSuperuser: diag.UsingSuperuser,
+            PostgresLatencyMs: diag.LatencyMs,
+            NereusServiceDetected: nereusDetected,
+            NereusProtocol: "DataSnap REST (anServer :8888 / ProcPedido)",
+            CloudflareInstalled: cfInstalled,
+            CloudflareTunnelActive: cfActive,
+            LastBackupUtc: lastBackupUtc,
+            LastBackupEncrypted: lastBackupEncrypted,
+            LastBackupName: lastBackupName,
+            PedidosPendentes: summary.Pendentes,
+            PedidosConfirmados: summary.Confirmados,
+            PedidosRejeitados: summary.Rejeitados,
+            PedidosReconciliacao: summary.ResultadosDesconhecidos,
+            FalhasIntegracao: summary.TentativasFalhas,
+            UsuariosAtivos: activeUsers));
+    }
 
     [HttpGet("auditoria")]
     public ActionResult<IReadOnlyList<AuditLogDto>> GetAuditLogs([FromQuery] int limit = 100)
