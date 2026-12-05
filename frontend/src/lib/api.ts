@@ -20,6 +20,20 @@ import type {
 
 const TOKEN_KEY = 'wdtech_jwt_token';
 const USER_KEY = 'wdtech_user_profile';
+const SERVER_URL_KEY = 'wdtech_server_url';
+
+export function getServerBaseUrl(): string {
+  return (localStorage.getItem(SERVER_URL_KEY) || '').trim().replace(/\/+$/, '');
+}
+
+export function setServerBaseUrl(url: string): void {
+  const clean = url.trim().replace(/\/+$/, '');
+  if (!clean) {
+    localStorage.removeItem(SERVER_URL_KEY);
+  } else {
+    localStorage.setItem(SERVER_URL_KEY, clean);
+  }
+}
 
 export function getStoredToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -55,7 +69,9 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const resp = await fetch(path, { ...init, headers });
+  const baseUrl = getServerBaseUrl();
+  const fullUrl = path.startsWith('http') ? path : `${baseUrl}${path}`;
+  const resp = await fetch(fullUrl, { ...init, headers });
   const text = await resp.text();
   const parsed = text ? JSON.parse(text) : null;
 

@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Lock, ShieldCheck, User, Zap } from 'lucide-react';
+import { Lock, Server, ShieldCheck, User, Zap } from 'lucide-react';
 import { Button, Input } from '@/components/ui/primitives';
-import { api, saveSession } from '@/lib/api';
+import { api, getServerBaseUrl, saveSession, setServerBaseUrl } from '@/lib/api';
 import type { UserProfile } from '@/types/api';
 
 interface LoginPageProps {
@@ -9,8 +9,10 @@ interface LoginPageProps {
 }
 
 export function LoginPage({ onLoginSuccess }: LoginPageProps) {
-  const [username, setUsername] = useState('admin');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [serverUrl, setServerUrl] = useState(() => getServerBaseUrl());
+  const [showServerCfg, setShowServerCfg] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -18,6 +20,7 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
     e.preventDefault();
     setLoading(true);
     setError(null);
+    setServerBaseUrl(serverUrl);
     try {
       const res = await api.login(username, password);
       saveSession(res);
@@ -83,6 +86,31 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
           <Button type="submit" size="lg" className="w-full" disabled={loading}>
             {loading ? 'Autenticando...' : 'Entrar no Sistema'}
           </Button>
+
+          <div className="pt-1 text-center">
+            <button
+              type="button"
+              onClick={() => setShowServerCfg((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs text-sky-300/80 hover:text-sky-200 cursor-pointer"
+            >
+              <Server className="h-3.5 w-3.5" />
+              {showServerCfg ? 'Ocultar endereço do servidor' : 'Configurar endereço do servidor (App Mobile)'}
+            </button>
+          </div>
+
+          {showServerCfg && (
+            <div className="rounded-xl border border-sky-400/20 bg-[#06142E]/70 p-3">
+              <label className="mb-1 block text-[11px] font-semibold text-sky-200/80">
+                URL do Servidor WDTECH (vazio = mesma origem)
+              </label>
+              <Input
+                value={serverUrl}
+                onChange={(e) => setServerUrl(e.target.value)}
+                placeholder="http://192.168.1.11:5080 ou https://vendas.dominio.com.br"
+                className="h-9 bg-[#0E244A]/80 border-sky-400/25 text-xs text-white"
+              />
+            </div>
+          )}
         </form>
 
         <div className="mt-6 flex items-center justify-center gap-2 rounded-xl border border-sky-400/15 bg-[#06142E]/70 px-3 py-2 text-[11px] text-sky-200/70">

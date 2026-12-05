@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Cria ou atualiza um usuário PostgreSQL exclusivo para leitura (wdtech_ro) no banco ANSG.
 .DESCRIPTION
