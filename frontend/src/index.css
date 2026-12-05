@@ -4,27 +4,31 @@
 
 @layer base {
   :root {
-    --bg-primary: #f4f7fc;
+    --bg-primary: #f2f5fb;
     --bg-surface: #ffffff;
-    --bg-elevated: #eaf1fb;
-    --text-primary: #06142e;
-    --text-muted: #4b5e7a;
-    --border-subtle: rgba(6, 20, 46, 0.1);
-    --brand-deep: #06142e;
-    --brand-electric: #007bff;
-    --brand-cyan: #00d4ff;
+    --bg-elevated: #e8eef8;
+    --text-primary: #030817;
+    --text-muted: #4b5a75;
+    --border-subtle: rgba(3, 8, 23, 0.1);
+    --brand-dark: #030817;
+    --brand-intense: #005bff;
+    --brand-neon: #00c8ff;
+    --brand-purple: #7928ff;
+    --brand-metallic: #e8edf5;
   }
 
   .dark {
-    --bg-primary: #040d1e;
-    --bg-surface: #081833;
-    --bg-elevated: #0e244a;
-    --text-primary: #f1f6ff;
-    --text-muted: #93abc9;
-    --border-subtle: rgba(56, 189, 248, 0.16);
-    --brand-deep: #06142e;
-    --brand-electric: #1490ff;
-    --brand-cyan: #00e5ff;
+    --bg-primary: #030817;
+    --bg-surface: #081126;
+    --bg-elevated: #0f1c3a;
+    --text-primary: #e8edf5;
+    --text-muted: #93a4c3;
+    --border-subtle: rgba(0, 200, 255, 0.15);
+    --brand-dark: #030817;
+    --brand-intense: #005bff;
+    --brand-neon: #00c8ff;
+    --brand-purple: #7928ff;
+    --brand-metallic: #e8edf5;
   }
 
   body {
@@ -36,13 +40,13 @@
 }
 
 .glass-panel {
-  background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
+  background: color-mix(in srgb, var(--bg-surface) 90%, transparent);
   backdrop-filter: blur(16px);
   border: 1px solid var(--border-subtle);
 }
 
 .electric-glow {
-  box-shadow: 0 0 28px -8px rgba(0, 144, 255, 0.45);
+  box-shadow: 0 8px 30px -12px rgba(0, 91, 255, 0.42), 0 0 0 1px rgba(0, 200, 255, 0.14);
 }
 
 @keyframes fadeInSlide {

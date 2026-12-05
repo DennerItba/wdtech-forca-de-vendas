@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   Download,
+  Info,
   LayoutDashboard,
   LogOut,
   Moon,
@@ -14,8 +15,8 @@ import {
   Users,
   Wifi,
   WifiOff,
-  Zap,
 } from 'lucide-react';
+import { BrandLogo, BrandSplashScreen } from '@/components/BrandLogo';
 import { CartPanel } from '@/components/CartPanel';
 import { Badge, Button } from '@/components/ui/primitives';
 import { api, clearSession, getStoredToken, getStoredUser } from '@/lib/api';
@@ -34,9 +35,10 @@ import { IntegracoesMonitorPage } from '@/pages/IntegracoesMonitorPage';
 import { LoginPage } from '@/pages/LoginPage';
 import { ProdutosPage } from '@/pages/ProdutosPage';
 import { SincronizacaoPage } from '@/pages/SincronizacaoPage';
+import { SobrePage } from '@/pages/SobrePage';
 import type { CartState, Cliente, FormaPagamento, LocalOrder, Produto, UserProfile } from '@/types/api';
 
-type TabKey = 'dashboard' | 'produtos' | 'clientes' | 'carrinho' | 'sincronizacao' | 'monitor' | 'admin';
+type TabKey = 'dashboard' | 'produtos' | 'clientes' | 'carrinho' | 'sincronizacao' | 'monitor' | 'admin' | 'sobre';
 
 function createEmptyCart(): CartState {
   return {
@@ -62,6 +64,12 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [offlinePgtos, setOfflinePgtos] = useState<FormaPagamento[]>([]);
   const [installPrompt, setInstallPrompt] = useState<{ prompt: () => Promise<void> } | null>(null);
+  const [showSplash, setShowSplash] = useState(true);
+
+  useEffect(() => {
+    const t = setTimeout(() => setShowSplash(false), 650);
+    return () => clearTimeout(t);
+  }, []);
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -250,6 +258,10 @@ export default function App() {
     }
   };
 
+  if (showSplash) {
+    return <BrandSplashScreen />;
+  }
+
   if (!user) {
     return <LoginPage onLoginSuccess={setUser} />;
   }
@@ -263,20 +275,19 @@ export default function App() {
     { key: 'sincronizacao', label: 'Fila / Sync', icon: RefreshCw },
     { key: 'monitor', label: 'Monitor Nereus', icon: Activity, adminOnly: true },
     { key: 'admin', label: 'Config. ANSG', icon: Settings, adminOnly: true },
+    { key: 'sobre', label: 'Sobre', icon: Info },
   ];
 
   return (
     <div className="flex min-h-screen flex-col md:flex-row">
       {/* Sidebar Desktop / Tablet */}
-      <aside className="hidden md:flex md:w-64 md:flex-col md:border-r md:border-[var(--border-subtle)] bg-[#06142E] text-white shrink-0">
-        <div className="flex items-center gap-3 border-b border-white/10 px-5 py-4">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#0066FF] to-[#00E5FF] shadow-lg shadow-sky-500/30">
-            <Zap className="h-5 w-5 text-white" />
-          </div>
-          <div>
-            <p className="text-xs font-extrabold tracking-[0.2em] text-sky-400">WDTECH</p>
-            <p className="text-sm font-bold leading-tight">Força de Vendas</p>
-            <p className="text-[10px] text-sky-200/70">A tecnologia em suas mãos.</p>
+      <aside className="hidden md:flex md:w-64 md:flex-col md:border-r md:border-[#00C8FF]/15 bg-[#030817] text-[#E8EDF5] shrink-0">
+        <div className="flex items-center gap-3 border-b border-white/10 px-4 py-4">
+          <BrandLogo size="sm" priority />
+          <div className="min-w-0">
+            <p className="text-xs font-extrabold tracking-[0.2em] text-[#00C8FF]">WDTECH</p>
+            <p className="text-sm font-bold leading-tight text-[#E8EDF5]">Força de Vendas</p>
+            <p className="truncate text-[10px] text-[#E8EDF5]/65">A tecnologia em suas mãos.</p>
           </div>
         </div>
 
@@ -293,8 +304,8 @@ export default function App() {
                   onClick={() => setTab(item.key)}
                   className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-all cursor-pointer ${
                     active
-                      ? 'bg-gradient-to-r from-[#0066FF] to-[#00A8FF] text-white shadow-md shadow-sky-500/25'
-                      : 'text-sky-100/75 hover:bg-white/10 hover:text-white'
+                      ? 'bg-gradient-to-r from-[#005BFF] to-[#00C8FF] text-white shadow-md shadow-[#005BFF]/25'
+                      : 'text-[#E8EDF5]/75 hover:bg-white/10 hover:text-white'
                   }`}
                 >
                   <Icon className="h-4 w-4" />
@@ -305,8 +316,8 @@ export default function App() {
         </nav>
 
         <div className="border-t border-white/10 p-4 text-xs">
-          <p className="font-bold">{user.nome}</p>
-          <p className="text-sky-200/70">
+          <p className="font-bold text-[#E8EDF5]">{user.nome}</p>
+          <p className="text-[#E8EDF5]/65">
             {user.role} • Emp #{user.idEmp} • Ven #{user.idVen}
           </p>
           <Button
@@ -327,11 +338,9 @@ export default function App() {
       {/* Conteúdo Principal */}
       <div className="flex flex-1 flex-col min-w-0">
         {/* Topbar */}
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-4 backdrop-blur-md">
+        <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 px-4 backdrop-blur-md">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-[#0066FF] to-[#00E5FF] md:hidden">
-              <Zap className="h-4 w-4 text-white" />
-            </div>
+            <BrandLogo size="xs" priority className="md:hidden" />
             <div>
               <h1 className="text-sm font-extrabold sm:text-base">
                 {navItems.find((n) => n.key === tab)?.label ?? 'WDTECH Força de Vendas'}
@@ -363,16 +372,25 @@ export default function App() {
             <Button
               variant="secondary"
               size="icon"
+              onClick={() => setTab('sobre')}
+              aria-label="Sobre o aplicativo"
+              title="Sobre o aplicativo"
+            >
+              <Info className="h-4 w-4 text-[#00C8FF]" />
+            </Button>
+            <Button
+              variant="secondary"
+              size="icon"
               onClick={() => setDarkMode((d) => !d)}
               aria-label="Alternar tema claro/escuro"
             >
-              {darkMode ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-sky-600" />}
+              {darkMode ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-[#005BFF]" />}
             </Button>
           </div>
         </header>
 
         {toast && (
-          <div className="fixed bottom-20 right-4 z-50 rounded-xl border border-sky-400/35 bg-[#06142E] px-4 py-2.5 text-xs font-semibold text-white shadow-xl md:bottom-6 animate-fade-in">
+          <div className="fixed bottom-20 right-4 z-50 rounded-xl border border-[#00C8FF]/35 bg-[#030817] px-4 py-2.5 text-xs font-semibold text-[#E8EDF5] shadow-xl md:bottom-6 animate-fade-in">
             {toast}
           </div>
         )}
@@ -410,6 +428,7 @@ export default function App() {
           {tab === 'sincronizacao' && <SincronizacaoPage isOnline={isOnline} />}
           {tab === 'monitor' && isPrivileged && <IntegracoesMonitorPage />}
           {tab === 'admin' && isPrivileged && <AdminConfigPage />}
+          {tab === 'sobre' && <SobrePage user={user} isOnline={isOnline} />}
         </main>
       </div>
 

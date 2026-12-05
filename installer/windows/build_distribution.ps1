@@ -171,7 +171,11 @@ internal static class Program
 "@
     [System.IO.File]::WriteAllText($csPath, $csCode, (New-Object System.Text.UTF8Encoding($false)))
 
-    & $csc /nologo /optimize+ /platform:x64 /target:exe /win32manifest:$manifestPath /resource:"$appZipRes,App.zip" /resource:"$wizardRes,setup_wizard.ps1" /out:$setupExe $csPath
+    $icoPath = Join-Path $WorkspaceDir "frontend\public\branding\favicon.ico"
+    $cscArgs = @("/nologo", "/optimize+", "/platform:x64", "/target:exe", "/win32manifest:$manifestPath", "/resource:$appZipRes,App.zip", "/resource:$wizardRes,setup_wizard.ps1", "/out:$setupExe")
+    if (Test-Path $icoPath) { $cscArgs += "/win32icon:$icoPath" }
+    $cscArgs += $csPath
+    & $csc @cscArgs
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $setupExe)) {
         throw "Falha ao compilar $setupExe via csc.exe (ExitCode=$LASTEXITCODE)."
     }

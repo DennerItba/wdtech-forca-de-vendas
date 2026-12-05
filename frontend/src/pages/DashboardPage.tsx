@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
 import {
-  Activity,
   Award,
   Clock,
   DollarSign,
@@ -18,6 +17,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { BrandLoadingState, BrandLogo } from '@/components/BrandLogo';
 import { Badge, Card } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { formatBRL } from '@/lib/utils';
@@ -30,13 +30,7 @@ export function DashboardPage() {
   });
 
   if (isLoading) {
-    return (
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-        {Array.from({ length: 4 }).map((_, i) => (
-          <Card key={i} className="h-32 animate-pulse bg-[var(--bg-elevated)]/40" />
-        ))}
-      </div>
-    );
+    return <BrandLoadingState message="Consultando indicadores reais do ANSG..." />;
   }
 
   if (isError || !data) {
@@ -83,16 +77,14 @@ export function DashboardPage() {
   return (
     <div className="space-y-5 animate-fade-in">
       {/* Banner de Status Nereus */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-sky-500/25 bg-gradient-to-r from-[#06142E] via-[#0B2559] to-[#0E3678] p-4 text-white electric-glow">
-        <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-sky-500/20 border border-sky-400/30">
-            <Activity className="h-5 w-5 text-cyan-300" />
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#00C8FF]/20 bg-gradient-to-r from-[#030817] via-[#081633] to-[#11153B] p-4 text-[#E8EDF5] electric-glow">
+        <div className="flex items-center gap-3.5">
+          <BrandLogo size="md" priority />
           <div>
-            <p className="text-xs font-medium uppercase tracking-wider text-sky-300">
-              Status de Integração Nereus (ANSG)
+            <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#00C8FF]">
+              WDTECH Força de Vendas • Integração Nereus (ANSG)
             </p>
-            <h2 className="text-base font-bold">
+            <h2 className="text-base font-bold text-[#E8EDF5]">
               {data.nereusConectado ? 'PostgreSQL ANSG Conectado (Somente Leitura)' : 'Desconectado do ANSG'}
             </h2>
           </div>
@@ -156,8 +148,9 @@ export function DashboardPage() {
                 <AreaChart data={data.serieUltimos7Dias}>
                   <defs>
                     <linearGradient id="wdtechBlue" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#0090FF" stopOpacity={0.5} />
-                      <stop offset="95%" stopColor="#0090FF" stopOpacity={0.02} />
+                      <stop offset="5%" stopColor="#00C8FF" stopOpacity={0.45} />
+                      <stop offset="55%" stopColor="#005BFF" stopOpacity={0.2} />
+                      <stop offset="95%" stopColor="#7928FF" stopOpacity={0.02} />
                     </linearGradient>
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.15)" />
@@ -166,16 +159,16 @@ export function DashboardPage() {
                   <Tooltip
                     formatter={(val: number) => [formatBRL(val), 'Vendas']}
                     contentStyle={{
-                      backgroundColor: '#081833',
-                      borderColor: 'rgba(56,189,248,0.3)',
+                      backgroundColor: '#030817',
+                      borderColor: 'rgba(0,200,255,0.3)',
                       borderRadius: '12px',
-                      color: '#fff',
+                      color: '#E8EDF5',
                     }}
                   />
                   <Area
                     type="monotone"
                     dataKey="total"
-                    stroke="#00A8FF"
+                    stroke="#00C8FF"
                     strokeWidth={2.5}
                     fill="url(#wdtechBlue)"
                   />
@@ -202,7 +195,7 @@ export function DashboardPage() {
               </div>
               <div className="mt-3 h-3 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-[#0066FF] to-[#00E5FF] transition-all duration-500"
+                  className="h-full rounded-full bg-gradient-to-r from-[#005BFF] via-[#00C8FF] to-[#7928FF] transition-all duration-500"
                   style={{ width: `${Math.min(100, data.percentualMeta)}%` }}
                 />
               </div>

@@ -17,6 +17,7 @@ DisableDirPage=no
 DefaultGroupName={#MyAppName}
 OutputDir=C:\WDTECH\ForcaVendas\Distribuicao
 OutputBaseFilename=WDTECH-ForcaVendas-Setup
+SetupIconFile=..\..\frontend\public\branding\favicon.ico
 Compression=lzma2/ultra64
 SolidCompression=yes
 PrivilegesRequired=admin

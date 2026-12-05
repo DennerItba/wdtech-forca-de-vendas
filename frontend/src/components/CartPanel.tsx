@@ -7,6 +7,7 @@ import {
   MessageCircle,
   Minus,
   Plus,
+  Printer,
   RefreshCw,
   Save,
   Send,
@@ -129,10 +130,78 @@ export function CartPanel({
     total,
   });
 
+  const handlePrintQuote = () => {
+    const win = window.open('', '_blank', 'width=860,height=720');
+    if (!win) return;
+    const logoUrl = `${window.location.origin}/branding/logo-256.png`;
+    const rowsHtml = cart.itens
+      .map((item) => {
+        const lineTotal = item.precoUnitario * item.quantidade * (1 - item.descontoPct / 100);
+        return `<tr>
+          <td>${item.idProd}</td>
+          <td>${item.descricao}</td>
+          <td style="text-align:center">${item.quantidade} ${item.unidade}</td>
+          <td style="text-align:right">${formatBRL(item.precoUnitario)}</td>
+          <td style="text-align:right">${item.descontoPct.toFixed(1)}%</td>
+          <td style="text-align:right"><strong>${formatBRL(lineTotal)}</strong></td>
+        </tr>`;
+      })
+      .join('');
+
+    win.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8" />
+      <title>WDTECH Força de Vendas — ${cart.tipo === 'ORCAMENTO' ? 'Orçamento' : 'Pedido'}</title>
+      <style>
+        body { font-family: Inter, Segoe UI, Arial, sans-serif; color: #030817; margin: 28px; }
+        .hdr { display:flex; align-items:center; justify-content:space-between; background:#030817; color:#E8EDF5; padding:18px 22px; border-radius:14px; border-bottom:3px solid #00C8FF; }
+        .brand { display:flex; align-items:center; gap:14px; }
+        .brand img { width:64px; height:64px; border-radius:50%; object-fit:contain; background:#030817; }
+        .badge { display:inline-block; font-size:11px; letter-spacing:2px; text-transform:uppercase; color:#00C8FF; font-weight:700; }
+        .meta { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:18px 0; padding:14px; background:#f2f5fb; border-radius:10px; font-size:13px; }
+        table { width:100%; border-collapse:collapse; margin-top:12px; font-size:12px; }
+        th { background:#030817; color:#E8EDF5; padding:9px 8px; text-align:left; }
+        td { padding:8px; border-bottom:1px solid #d9e2f2; }
+        .totals { margin-top:18px; margin-left:auto; width:280px; font-size:13px; }
+        .totals div { display:flex; justify-content:space-between; padding:4px 0; }
+        .totals .grand { font-size:16px; font-weight:800; color:#005BFF; border-top:2px solid #030817; padding-top:8px; margin-top:6px; }
+        .foot { margin-top:28px; text-align:center; font-size:11px; color:#5a6a85; border-top:1px solid #d9e2f2; padding-top:10px; }
+      </style></head><body>
+      <div class="hdr">
+        <div class="brand">
+          <img src="${logoUrl}" alt="WDTECH" />
+          <div>
+            <div class="badge">Força de Vendas</div>
+            <div style="font-size:18px;font-weight:800;">WDTECH Força de Vendas</div>
+            <div style="font-size:11px;opacity:.8;">A tecnologia em suas mãos.</div>
+          </div>
+        </div>
+        <div style="text-align:right;font-size:12px;">
+          <div style="font-size:15px;font-weight:800;color:#00C8FF;">${cart.tipo === 'ORCAMENTO' ? 'ORÇAMENTO COMERCIAL' : 'RESUMO DO PEDIDO'}</div>
+          <div>Emissão: ${new Date().toLocaleString('pt-BR')}</div>
+        </div>
+      </div>
+      <div class="meta">
+        <div><strong>Cliente:</strong> ${cart.cliente?.razao ?? 'Não selecionado'}<br/><strong>Vendedor:</strong> ${user.nome}</div>
+        <div><strong>Pagamento:</strong> ${cart.pgtoDescricao || 'A definir'} (${cart.parcelas}x)<br/><strong>Observações:</strong> ${cart.observacoes || '—'}</div>
+      </div>
+      <table>
+        <thead><tr><th>Cód.</th><th>Produto</th><th style="text-align:center">Qtd</th><th style="text-align:right">Unitário</th><th style="text-align:right">Desc.</th><th style="text-align:right">Total</th></tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+      <div class="totals">
+        <div><span>Subtotal</span><span>${formatBRL(subtotal)}</span></div>
+        <div><span>Descontos</span><span>-${formatBRL(descontoTotal)}</span></div>
+        <div class="grand"><span>Total</span><span>${formatBRL(total)}</span></div>
+      </div>
+      <div class="foot">WDTECH Força de Vendas — A tecnologia em suas mãos. • Documento gerado pelo aplicativo oficial.</div>
+      <script>window.onload = function(){ window.print(); };</script>
+      </body></html>`);
+    win.document.close();
+  };
+
   return (
     <Card className="flex h-full flex-col overflow-hidden">
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-gradient-to-r from-[#06142E] to-[#0B285C] px-4 py-3 text-white">
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-gradient-to-r from-[#030817] via-[#0B1B3D] to-[#12163D] px-4 py-3 text-[#E8EDF5]">
         <div className="flex items-center gap-2">
           <ShoppingCart className="h-4 w-4 text-sky-400" />
           <div>
@@ -399,7 +468,7 @@ export function CartPanel({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-3 gap-2">
           <Button
             variant="secondary"
             size="sm"
@@ -407,7 +476,16 @@ export function CartPanel({
             disabled={!isOnline || revalidating || !cart.cliente || cart.itens.length === 0}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${revalidating ? 'animate-spin' : ''}`} />
-            Revalidar ANSG
+            Revalidar
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={handlePrintQuote}
+            disabled={cart.itens.length === 0}
+          >
+            <Printer className="h-3.5 w-3.5 text-[#00C8FF]" />
+            PDF / Imp.
           </Button>
           <a
             href={whatsappUrl}

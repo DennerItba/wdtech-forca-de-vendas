@@ -8,9 +8,9 @@ const buttonVariants = cva(
     variants: {
       variant: {
         primary:
-          'bg-gradient-to-r from-[#0066FF] to-[#00A8FF] text-white shadow-lg shadow-sky-500/25 hover:brightness-110',
+          'bg-gradient-to-r from-[#005BFF] via-[#0086FF] to-[#00C8FF] text-[#E8EDF5] shadow-md shadow-[#005BFF]/25 hover:brightness-110',
         secondary:
-          'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:border-sky-400/50',
+          'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:border-[#00C8FF]/45',
         outline:
           'border border-[var(--border-subtle)] bg-transparent text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]',
         ghost: 'bg-transparent text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]',
