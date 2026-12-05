@@ -1,16 +1,47 @@
+# Environment & secrets
 .env
 .env.*
 !.env.example
+appsettings.Local.json
+appsettings.Development.json
+*.pfx
+*.key
+*.pem
+
+# Internal ERP reports, reverse-engineering scripts, proprietary APKs & real data
+docs/ANSG_*.md
+docs/internal/
+scripts/map_ansg_readonly.py
+scripts/map_vnd_mobile_readonly.py
+scripts/get_vnd_trigger_defs.py
+*.apk
+*.aab
+*.ipa
+
+# Local operational databases & backups
 *.dump
 *.backup
 *.bak
 *.sql.gz
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+local-data/
 backups/
 Backups/
 logs/
 diagnosticos/
-appsettings.Local.json
+
+# Build & dependencies
 node_modules/
 dist/
+build/
 bin/
 obj/
+.vs/
+.vscode/
+coverage/
+frontend/android/
+frontend/ios/
