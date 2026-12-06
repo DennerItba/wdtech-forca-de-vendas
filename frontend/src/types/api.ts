@@ -290,6 +290,7 @@ export interface AdminErpConfigView {
   erpWriteEnabled: boolean;
   nereusIntermediaryBaseUrl: string;
   estacaoId?: number | null;
+  pdvSelecionadoId?: number | null;
 }
 
 export interface ErpDiagnostics {

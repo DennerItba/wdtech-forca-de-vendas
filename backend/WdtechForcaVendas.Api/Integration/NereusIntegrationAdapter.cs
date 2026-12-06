@@ -30,7 +30,8 @@ public interface INereusIntegrationAdapter
 
 /// <summary>
 /// Cliente C# nativo compatível com Embarcadero Delphi DataSnap REST (anServer.exe :8888):
-/// - Invoca TDynamicServerModuleSession.CallMethodOnServerJSON com ProcPedido no envelope {_parameters:[...]}.
+/// - Invoca POST /datasnap/rest/TDynamicServerModuleSession/%22CallMethodOnServerJSON%22/PRV_TB_PDV/ProcPedido/
+///   enviando diretamente o TJSONObject raiz do pedido (formato exato rastreado no balcao1111.apk).
 /// - Gerencia autenticação HTTP Basic e sessão DataSnap (Pragma: dssession=...).
 /// - NUNCA confirma pedido apenas por HTTP 200: exige confirmação efetiva via IErpOrderConfirmationLookup.
 /// - Respeita estritamente ERP_WRITE_ENABLED=false e política no-retry sem idempotência comprovada.
@@ -49,8 +50,11 @@ public sealed class NereusIntegrationAdapter(
 
     public async Task<NereusIntegrationResult> SendOrderAsync(LocalOrderDto order, CancellationToken ct)
     {
-        var configuredEstacaoId = localDb?.GetErpConfig().EstacaoId;
-        var dataSnapInvoke = DataSnapProtocolMapper.BuildProcPedidoInvoke(order, configuredEstacaoId);
+        var erpCfg = localDb?.GetErpConfig();
+        var dataSnapInvoke = DataSnapProtocolMapper.BuildProcPedidoInvoke(
+            order,
+            idPdvOrigem: erpCfg?.EstacaoId,
+            idPdvSelecionado: erpCfg?.PdvSelecionadoId);
         var payloadJson = JsonSerializer.Serialize(dataSnapInvoke, JsonOpts);
         var sw = Stopwatch.StartNew();
 
@@ -120,7 +124,7 @@ public sealed class NereusIntegrationAdapter(
             {
                 using var req = new HttpRequestMessage(HttpMethod.Post, targetUrl)
                 {
-                    Content = new StringContent(payloadJson, Encoding.UTF8, "application/json")
+                    Content = new StringContent(payloadJson, Encoding.UTF8, "text/plain")
                 };
                 req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
                 req.Headers.Add("Idempotency-Key", order.OperationUuid);

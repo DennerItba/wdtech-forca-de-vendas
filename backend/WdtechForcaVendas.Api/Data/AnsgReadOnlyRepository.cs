@@ -1338,8 +1338,73 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         return new PagedResult<ProdutoDto>(items, page, pageSize, total);
     }
 
-    public async Task<IReadOnlyList<FormaPagamentoDto>> GetFormasPagamentoAsync(CancellationToken ct)
+    public async Task<IReadOnlyList<FormaPagamentoDto>> GetFormasPagamentoAsync(
+        CancellationToken ct,
+        long? idPdv = null)
     {
+        // Espelha a consulta nativa C_MB_FN_PGTO com parâmetro ID_PDV (balcao1111.apk -> Atualizacao.inserePGTOLocal):
+        // Quando id_pdv está configurado e possui vínculos em public.tb_pdv_pgto, filtra exclusivamente as formas habilitadas para o PDV.
+        if (idPdv.HasValue && idPdv.Value > 0)
+        {
+            try
+            {
+                var (pdvConn, pdvTx) = await OpenReadOnlyAsync(ct);
+                await using var _pc = pdvConn;
+                await using var _pt = pdvTx;
+
+                const string pdvSql = """
+                    SELECT DISTINCT
+                        p.id_pgto,
+                        COALESCE(p.descricao, ''),
+                        p.tipo,
+                        COALESCE(p.parcela_qtde, 1),
+                        COALESCE(p.parcela_qtde_default, 1),
+                        COALESCE(p.parcela_dias, 0),
+                        COALESCE(p.parcela_intervalo, 30),
+                        COALESCE(p.per_acrescimo, 0),
+                        COALESCE(p.per_desconto, 0),
+                        COALESCE(p.per_desconto_maximo, 0),
+                        COALESCE(p.per_comissao, 0),
+                        COALESCE(p.vr_min_parcela, 0)
+                    FROM public.tb_pdv_pgto pp
+                    JOIN public.fn_pgto p ON p.id_pgto = pp.id_pgto
+                    WHERE pp.id_pdv = @idPdv
+                      AND p.ativo = 'SIM'
+                    ORDER BY 2;
+                    """;
+
+                var pdvList = new List<FormaPagamentoDto>();
+                await using (var cmd = new NpgsqlCommand(pdvSql, pdvConn, pdvTx))
+                {
+                    cmd.Parameters.AddWithValue("@idPdv", idPdv.Value);
+                    await using var r = await cmd.ExecuteReaderAsync(ct);
+                    while (await r.ReadAsync(ct))
+                    {
+                        pdvList.Add(new FormaPagamentoDto(
+                            r.GetInt64(0),
+                            r.GetString(1),
+                            r.IsDBNull(2) ? null : r.GetString(2),
+                            Math.Max(1, r.GetInt64(3)),
+                            Math.Max(1, r.GetInt64(4)),
+                            r.GetInt64(5),
+                            r.GetInt64(6),
+                            r.GetDecimal(7),
+                            r.GetDecimal(8),
+                            r.GetDecimal(9),
+                            r.GetDecimal(10),
+                            r.GetDecimal(11)));
+                    }
+                }
+                await pdvTx.CommitAsync(ct);
+                if (pdvList.Count > 0)
+                    return pdvList;
+            }
+            catch (PostgresException)
+            {
+                // Fallback seguro para fn_pgto caso o vínculo tb_pdv_pgto não exista ou não esteja povoado
+            }
+        }
+
         var (conn, tx) = await OpenReadOnlyAsync(ct);
         await using var _c = conn;
         await using var _t = tx;
@@ -1627,7 +1692,8 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                   FROM public.vnd_pedido
                  WHERE id_emp = @idEmp
                    AND (
-                        codigo_integracao = @opUuid
+                        id_pedido = UPPER(@opUuid)
+                        OR codigo_integracao = @opUuid
                         OR (@candidateId IS NOT NULL AND id_pedido = @candidateId)
                        )
                  ORDER BY dt_venda DESC, hr_venda DESC

@@ -10,7 +10,7 @@ public sealed class AppOptions
     public int JwtExpirationMinutes { get; set; } = 480;
     public string ConfigEncryptionKey { get; set; } = string.Empty;
     public string NereusIntermediaryBaseUrl { get; set; } = string.Empty;
-    public string NereusOrderPath { get; set; } = "/datasnap/rest/TDynamicServerModuleSession/CallMethodOnServerJSON";
+    public string NereusOrderPath { get; set; } = "/datasnap/rest/TDynamicServerModuleSession/%22CallMethodOnServerJSON%22/PRV_TB_PDV/ProcPedido/";
     public string NereusDataSnapUsername { get; set; } = string.Empty;
     public string NereusDataSnapPassword { get; set; } = string.Empty;
     public string NereusAuthToken { get; set; } = string.Empty;
@@ -37,4 +37,5 @@ public sealed class ErpConnectionConfig
     public string Password { get; set; } = string.Empty;
     public long EmpresaId { get; set; } = 1;
     public long? EstacaoId { get; set; }
+    public long? PdvSelecionadoId { get; set; }
 }

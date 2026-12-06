@@ -23,6 +23,7 @@ export function AdminConfigPage() {
   const [password, setPassword] = useState('');
   const [empresaId, setEmpresaId] = useState(1);
   const [estacaoId, setEstacaoId] = useState<number | null>(null);
+  const [pdvSelecionadoId, setPdvSelecionadoId] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [diag, setDiag] = useState<ErpDiagnostics | null>(null);
@@ -41,6 +42,13 @@ export function AdminConfigPage() {
     retry: false,
   });
 
+  const pdvPagamentosQuery = useQuery({
+    queryKey: ['admin-estacao-pagamentos', estacaoId],
+    queryFn: () => api.getAdminEstacaoPagamentos(estacaoId!),
+    enabled: estacaoId !== null && estacaoId > 0,
+    retry: false,
+  });
+
   const auditQuery = useQuery({
     queryKey: ['admin-audit'],
     queryFn: api.getAuditLogs,
@@ -55,6 +63,7 @@ export function AdminConfigPage() {
       setUsername(cfgQuery.data.username);
       setEmpresaId(cfgQuery.data.empresaId);
       setEstacaoId(cfgQuery.data.estacaoId ?? null);
+      setPdvSelecionadoId(cfgQuery.data.pdvSelecionadoId ?? null);
     }
   }, [cfgQuery.data]);
 
@@ -73,15 +82,17 @@ export function AdminConfigPage() {
         password: password || undefined,
         empresaId,
         estacaoId,
+        pdvSelecionadoId,
       });
       setPassword('');
       setMsg({
         tone: 'info',
-        text: 'Configuração do PostgreSQL ANSG e estação vinculada salvas com criptografia AES-256-GCM no servidor local.',
+        text: 'Configuração do PostgreSQL ANSG, estação de origem e PDV salvos com criptografia AES-256-GCM no servidor local.',
       });
       cfgQuery.refetch();
       auditQuery.refetch();
       qc.invalidateQueries({ queryKey: ['contexto-comercial'] });
+      qc.invalidateQueries({ queryKey: ['pagamentos'] });
     } catch (err) {
       setMsg({
         tone: 'error',
@@ -187,39 +198,80 @@ export function AdminConfigPage() {
               </div>
             </div>
 
-            {/* Seleção de Estação Nereus (public.tb_pdv) vinculada à Empresa */}
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3 space-y-2">
-              <label className="flex items-center gap-1.5 text-xs font-semibold">
-                <Monitor className="h-3.5 w-3.5 text-[#00C8FF]" />
-                Estação Nereus (public.tb_pdv — Empresa #{empresaId})
-              </label>
-              <select
-                value={estacaoId ?? ''}
-                onChange={(e) => setEstacaoId(Number(e.target.value) || null)}
-                className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
-              >
-                <option value="">Selecione a estação vinculada a esta empresa...</option>
-                {(estacoesQuery.data ?? []).map((est) => (
-                  <option key={est.idPdv} value={est.idPdv}>
-                    #{est.idPdv} • Estação {est.nro} ({est.tipo}) — {est.nomePc}
-                    {est.ip ? ` [${est.ip}]` : ''} {est.ativo ? '• ATIVA' : '• INATIVA'}
-                  </option>
-                ))}
-              </select>
+            {/* Seleção de Estação e PDV Nereus (C_MB_TB_PDV / public.tb_pdv) vinculados à Empresa */}
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3 space-y-2.5">
+              <div>
+                <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold">
+                  <Monitor className="h-3.5 w-3.5 text-[#00C8FF]" />
+                  Estação / PDV de Origem (ID_PDV / ID_PDV_ORIGEM — Empresa #{empresaId})
+                </label>
+                <select
+                  value={estacaoId ?? ''}
+                  onChange={(e) => setEstacaoId(Number(e.target.value) || null)}
+                  className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
+                >
+                  <option value="">Selecione a estação vinculada a esta empresa...</option>
+                  {(estacoesQuery.data ?? []).map((est) => (
+                    <option key={est.idPdv} value={est.idPdv}>
+                      #{est.idPdv} • Estação {est.nro} ({est.tipo}) — {est.nomePc}
+                      {est.ip ? ` [${est.ip}]` : ''} {est.ativo ? '• ATIVA' : '• INATIVA'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold">
+                  <Monitor className="h-3.5 w-3.5 text-sky-400" />
+                  PDV Selecionado / Destino (ID_PDV_SELECIONADO — opcional)
+                </label>
+                <select
+                  value={pdvSelecionadoId ?? ''}
+                  onChange={(e) => setPdvSelecionadoId(Number(e.target.value) || null)}
+                  className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
+                >
+                  <option value="">Padrão Balcão (Nulo — liberado para qualquer caixa/PDV)</option>
+                  {(estacoesQuery.data ?? []).map((est) => (
+                    <option key={est.idPdv} value={est.idPdv}>
+                      #{est.idPdv} • PDV {est.nro} ({est.tipo}) — {est.nomePc}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               {selectedEstacao && (
-                <div className="flex flex-wrap gap-1.5 pt-1 text-[11px]">
-                  <Badge tone={selectedEstacao.ativo ? 'emerald' : 'amber'}>
-                    {selectedEstacao.tipo} #{selectedEstacao.nro} ({selectedEstacao.ativo ? 'Ativa' : 'Inativa'})
-                  </Badge>
-                  <Badge tone="slate">
-                    Proc. Pgto Pedido: {selectedEstacao.procPgtoPed ? 'SIM' : 'NÃO'}
-                  </Badge>
-                  <Badge tone="slate">
-                    Preço Especial: {selectedEstacao.prevalecePrcEspecial ? 'SIM' : 'NÃO'}
-                  </Badge>
-                  <Badge tone="slate">
-                    Multiempresa: {selectedEstacao.qtdeMultiempresa ? 'SIM' : 'NÃO'}
-                  </Badge>
+                <div className="space-y-1.5 pt-1 text-[11px]">
+                  <div className="flex flex-wrap gap-1.5">
+                    <Badge tone={selectedEstacao.ativo ? 'emerald' : 'amber'}>
+                      {selectedEstacao.tipo} #{selectedEstacao.nro} ({selectedEstacao.ativo ? 'Ativa' : 'Inativa'})
+                    </Badge>
+                    <Badge tone="slate">
+                      Proc. Pgto Pedido: {selectedEstacao.procPgtoPed ? 'SIM' : 'NÃO'}
+                    </Badge>
+                    <Badge tone="slate">
+                      Preço Especial: {selectedEstacao.prevalecePrcEspecial ? 'SIM' : 'NÃO'}
+                    </Badge>
+                    <Badge tone="slate">
+                      Multiempresa: {selectedEstacao.qtdeMultiempresa ? 'SIM' : 'NÃO'}
+                    </Badge>
+                  </div>
+                  {pdvPagamentosQuery.data && (
+                    <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 p-2">
+                      <p className="mb-1 font-semibold text-[var(--text-secondary)]">
+                        Formas de pagamento habilitadas para este PDV (C_MB_FN_PGTO): {pdvPagamentosQuery.data.length}
+                      </p>
+                      <div className="flex flex-wrap gap-1">
+                        {pdvPagamentosQuery.data.slice(0, 10).map((pg) => (
+                          <Badge key={pg.idPgto} tone="blue">
+                            {pg.descricao}
+                          </Badge>
+                        ))}
+                        {pdvPagamentosQuery.data.length > 10 && (
+                          <Badge tone="slate">+{pdvPagamentosQuery.data.length - 10} mais</Badge>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

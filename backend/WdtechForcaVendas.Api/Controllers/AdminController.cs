@@ -35,7 +35,8 @@ public sealed class AdminController(
             cfg.EmpresaId,
             appOptions.ErpWriteEnabled,
             appOptions.NereusIntermediaryBaseUrl,
-            cfg.EstacaoId));
+            cfg.EstacaoId,
+            cfg.PdvSelecionadoId));
     }
 
     [HttpGet("estacoes")]
@@ -46,6 +47,12 @@ public sealed class AdminController(
         var targetEmp = idEmp.HasValue && idEmp.Value > 0 ? idEmp.Value : localDb.GetErpConfig().EmpresaId;
         return Ok(await ansgRepo.GetEstacoesAsync(targetEmp, ct));
     }
+
+    [HttpGet("estacoes/{idPdv:long}/pagamentos")]
+    public async Task<ActionResult<IReadOnlyList<FormaPagamentoDto>>> GetEstacaoPagamentos(
+        long idPdv,
+        CancellationToken ct = default)
+        => Ok(await ansgRepo.GetFormasPagamentoAsync(ct, idPdv));
 
     [HttpPut("erp-config")]
     [Authorize(Roles = "Admin")]
@@ -59,12 +66,16 @@ public sealed class AdminController(
             return BadRequest(new { message = "Parâmetros de conexão PostgreSQL inválidos." });
         }
 
-        if (req.EstacaoId.HasValue)
+        if (req.EstacaoId.HasValue || req.PdvSelecionadoId.HasValue)
         {
             var estacoes = await ansgRepo.GetEstacoesAsync(req.EmpresaId, ct);
-            if (!estacoes.Any(e => e.IdPdv == req.EstacaoId.Value))
+            if (req.EstacaoId.HasValue && !estacoes.Any(e => e.IdPdv == req.EstacaoId.Value))
             {
-                return BadRequest(new { message = $"Estação #{req.EstacaoId.Value} não encontrada ou não vinculada à empresa #{req.EmpresaId} em public.tb_pdv." });
+                return BadRequest(new { message = $"Estação/PDV de origem #{req.EstacaoId.Value} não encontrada ou não vinculada à empresa #{req.EmpresaId} em public.tb_pdv." });
+            }
+            if (req.PdvSelecionadoId.HasValue && !estacoes.Any(e => e.IdPdv == req.PdvSelecionadoId.Value))
+            {
+                return BadRequest(new { message = $"PDV selecionado #{req.PdvSelecionadoId.Value} não encontrado ou não vinculado à empresa #{req.EmpresaId} em public.tb_pdv." });
             }
         }
 
@@ -76,7 +87,7 @@ public sealed class AdminController(
             0,
             "ERP_CONFIG_UPDATED",
             "admin/erp-config",
-            $"Host={req.Host}, Port={req.Port}, DB={req.Database}, Empresa={req.EmpresaId}, EstacaoId={req.EstacaoId?.ToString() ?? "null"}");
+            $"Host={req.Host}, Port={req.Port}, DB={req.Database}, Empresa={req.EmpresaId}, EstacaoId={req.EstacaoId?.ToString() ?? "null"}, PdvSelecionadoId={req.PdvSelecionadoId?.ToString() ?? "null"}");
 
         return GetConfig();
     }

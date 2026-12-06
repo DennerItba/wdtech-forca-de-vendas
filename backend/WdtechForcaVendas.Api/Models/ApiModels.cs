@@ -289,7 +289,8 @@ public sealed record AdminErpConfigViewDto(
     long EmpresaId,
     bool ErpWriteEnabled,
     string NereusIntermediaryBaseUrl,
-    long? EstacaoId = null);
+    long? EstacaoId = null,
+    long? PdvSelecionadoId = null);
 
 public sealed record UpdateErpConfigRequest(
     string Host,
@@ -298,7 +299,8 @@ public sealed record UpdateErpConfigRequest(
     string Username,
     string? Password,
     long EmpresaId,
-    long? EstacaoId = null);
+    long? EstacaoId = null,
+    long? PdvSelecionadoId = null);
 
 public sealed record DiscountApprovalRecord(
     long Id,
@@ -378,7 +380,7 @@ public sealed record ReconcileOrderRequest(
 public sealed class NereusDataSnapConfig
 {
     public string BaseUrl { get; set; } = string.Empty;
-    public string OrderPath { get; set; } = "/datasnap/rest/TDynamicServerModuleSession/CallMethodOnServerJSON";
+    public string OrderPath { get; set; } = "/datasnap/rest/TDynamicServerModuleSession/%22CallMethodOnServerJSON%22/PRV_TB_PDV/ProcPedido/";
     public string Username { get; set; } = string.Empty;
     public string Password { get; set; } = string.Empty;
     public string AuthToken { get; set; } = string.Empty;

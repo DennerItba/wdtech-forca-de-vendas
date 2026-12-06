@@ -139,6 +139,11 @@ public sealed class CatalogoController(AnsgReadOnlyRepository ansgRepo, LocalOpe
     }
 
     [HttpGet("pagamentos")]
-    public async Task<ActionResult<IReadOnlyList<FormaPagamentoDto>>> GetPagamentos(CancellationToken ct)
-        => Ok(await ansgRepo.GetFormasPagamentoAsync(ct));
+    public async Task<ActionResult<IReadOnlyList<FormaPagamentoDto>>> GetPagamentos(
+        [FromQuery] long? idPdv = null,
+        CancellationToken ct = default)
+    {
+        var effectivePdv = idPdv ?? localDb.GetErpConfig().EstacaoId;
+        return Ok(await ansgRepo.GetFormasPagamentoAsync(ct, effectivePdv));
+    }
 }

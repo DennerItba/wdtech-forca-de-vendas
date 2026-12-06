@@ -85,20 +85,40 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
     }
 
     [Fact]
-    public void DataSnapProtocolMapper_BuildsExactProcPedidoEnvelope_WithVndTables()
+    public void DataSnapProtocolMapper_BuildsExactProcPedidoDocument_FromBalcaoApk()
     {
         var order = BuildSampleOrder("PEDIDO");
-        var invoke = DataSnapProtocolMapper.BuildProcPedidoInvoke(order, idPdv: 28);
-        var json = JsonSerializer.Serialize(invoke);
+        var doc = DataSnapProtocolMapper.BuildProcPedidoInvoke(order, idPdvOrigem: 28, idPdvSelecionado: null);
+        var json = JsonSerializer.Serialize(doc);
 
-        Assert.Contains("\"_parameters\"", json);
-        Assert.Contains("\"ProcPedido\"", json);
-        Assert.Contains("\"VND_PEDIDO\"", json);
+        Assert.Contains($"\"ID_PEDIDO\":\"{order.OperationUuid.ToUpperInvariant()}\"", json);
+        Assert.Contains("\"ID_PDV\":\"28\"", json);
+        Assert.Contains("\"ID_PDV_ORIGEM\":\"28\"", json);
+        Assert.Contains("\"ID_PDV_DIU\":\"28\"", json);
+        Assert.Contains("\"ID_PDV_FILTRA\":\"28\"", json);
+        Assert.Contains("\"ID_PDV_SELECIONADO\":null", json);
+        Assert.Contains("\"TIPO\":\"PRE\"", json);
+        Assert.Contains("\"TIPO_VENDA\":\"L\"", json);
+        Assert.Contains("\"SITUACAO\":\"PRONTO\"", json);
+        Assert.Contains("\"STATUS\":\"ABERTO\"", json);
         Assert.Contains("\"VND_PEDIDO_PROD\"", json);
         Assert.Contains("\"VND_PEDIDO_PGTO\"", json);
-        Assert.Contains("\"ID_PDV\":28", json);
-        Assert.Contains("\"TIPO\":\"DAV\"", json);
+        Assert.Contains("\"VR_PGTO\":\"90,00\"", json);
         Assert.Contains($"\"CODIGO_INTEGRACAO\":\"{order.OperationUuid}\"", json);
+
+        // Quando PDV selecionado explícito é configurado
+        var docComPdvSel = DataSnapProtocolMapper.BuildProcPedidoInvoke(order, idPdvOrigem: 28, idPdvSelecionado: 1);
+        Assert.Equal("1", docComPdvSel.IdPdvSelecionado);
+
+        // Critérios literais C_MB_TB_PDV e C_MB_FN_PGTO (ID_PDV DataType=24)
+        var pdvCrit = JsonSerializer.Serialize(DataSnapProtocolMapper.BuildEstacoesCriteria());
+        Assert.Contains("\"SearchName\":\"C_MB_TB_PDV\"", pdvCrit);
+
+        var pgtoCrit = JsonSerializer.Serialize(DataSnapProtocolMapper.BuildPagamentosByPdvCriteria(28));
+        Assert.Contains("\"SearchName\":\"C_MB_FN_PGTO\"", pgtoCrit);
+        Assert.Contains("\"PropName\":\"ID_PDV\"", pgtoCrit);
+        Assert.Contains("\"DataType\":24", pgtoCrit);
+        Assert.Contains("\"Value\":\"28\"", pgtoCrit);
     }
 
     [Fact]
@@ -189,7 +209,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
 
         var handler = new StubHttpHandler((req, call) =>
         {
-            Assert.Contains("/datasnap/rest/TDynamicServerModuleSession/CallMethodOnServerJSON", req.RequestUri!.AbsolutePath);
+            Assert.Contains("/datasnap/rest/TDynamicServerModuleSession/%22CallMethodOnServerJSON%22/PRV_TB_PDV/ProcPedido/", req.RequestUri!.AbsoluteUri);
             capturedAuth = req.Headers.Authorization?.ToString() ?? string.Empty;
             if (call == 2 && req.Headers.TryGetValues("Pragma", out var pragmas))
                 secondRequestPragma = string.Join(";", pragmas);

@@ -266,6 +266,9 @@ export const api = {
   getAdminEstacoes: (idEmp?: number) =>
     apiFetch<EstacaoNereus[]>(idEmp ? `/api/admin/estacoes?idEmp=${idEmp}` : '/api/admin/estacoes'),
 
+  getAdminEstacaoPagamentos: (idPdv: number) =>
+    apiFetch<FormaPagamento[]>(`/api/admin/estacoes/${idPdv}/pagamentos`),
+
   saveAdminConfig: (body: {
     host: string;
     port: number;
@@ -274,6 +277,7 @@ export const api = {
     password?: string;
     empresaId: number;
     estacaoId?: number | null;
+    pdvSelecionadoId?: number | null;
   }) =>
     apiFetch<AdminErpConfigView>('/api/admin/erp-config', {
       method: 'PUT',
