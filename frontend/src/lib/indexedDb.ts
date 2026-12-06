@@ -57,13 +57,23 @@ export async function deleteOfflineOrder(operationUuid: string): Promise<void> {
   await db.delete('offlineOrders', operationUuid);
 }
 
+const CLIENTES_CACHE_SCHEMA = 'cli_only_v2';
+
 export async function cacheCatalogSnapshot(key: 'produtos' | 'clientes' | 'pagamentos', data: Produto[] | Cliente[] | FormaPagamento[]) {
   const db = await getDb();
-  await db.put('kv', { savedAt: new Date().toISOString(), data }, `cache_${key}`);
+  const payload = key === 'clientes'
+    ? { savedAt: new Date().toISOString(), schemaVersion: CLIENTES_CACHE_SCHEMA, data }
+    : { savedAt: new Date().toISOString(), data };
+  await db.put('kv', payload, `cache_${key}`);
 }
 
 export async function loadCatalogSnapshot<T>(key: 'produtos' | 'clientes' | 'pagamentos'): Promise<T[]> {
   const db = await getDb();
-  const entry = (await db.get('kv', `cache_${key}`)) as { data: T[] } | undefined;
+  const entry = (await db.get('kv', `cache_${key}`)) as { schemaVersion?: string; data: T[] } | undefined;
+  // Purga cache antigo de clientes que podia conter cadastros não-CLI, sem tocar em offlineOrders ou carrinho
+  if (key === 'clientes' && entry && entry.schemaVersion !== CLIENTES_CACHE_SCHEMA) {
+    await db.delete('kv', 'cache_clientes');
+    return [];
+  }
   return entry?.data ?? [];
 }

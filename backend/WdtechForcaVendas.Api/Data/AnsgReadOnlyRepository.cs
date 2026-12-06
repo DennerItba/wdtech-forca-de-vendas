@@ -84,7 +84,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             const string countsSql = """
                 SELECT
                     (SELECT COUNT(*) FROM public.cg_emp WHERE ativo = 'SIM'),
-                    (SELECT COUNT(*) FROM public.fn_pes WHERE COALESCE(vendedor, 'NAO') <> 'SIM'),
+                    (SELECT COUNT(*) FROM public.fn_pes p WHERE EXISTS (SELECT 1 FROM public.fn_pes_tipo pt WHERE pt.id_pes = p.id_pes AND pt.tipo = 'CLI')),
                     (SELECT COUNT(*) FROM public.fn_pes WHERE vendedor = 'SIM'),
                     (SELECT COUNT(*) FROM public.eq_prod_com WHERE id_emp = @idEmp),
                     (SELECT COUNT(*) FROM public.fn_pgto WHERE ativo = 'SIM'),
@@ -379,7 +379,12 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         await using var _t = tx;
 
         const string whereClause = """
-            WHERE COALESCE(p.vendedor, 'NAO') <> 'SIM'
+            WHERE EXISTS (
+                    SELECT 1
+                      FROM public.fn_pes_tipo pt
+                     WHERE pt.id_pes = p.id_pes
+                       AND pt.tipo = 'CLI'
+                  )
               AND (
                     @q IS NULL
                     OR p.razao ILIKE @qLike
@@ -517,10 +522,16 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         const string sql = """
             SELECT EXISTS(
                 SELECT 1
-                  FROM public.fn_pes_fin
-                 WHERE id_emp = @idEmp
-                   AND id_pes = @idCli
-                   AND id_pes_ven = @idVen
+                  FROM public.fn_pes_fin f
+                 WHERE f.id_emp = @idEmp
+                   AND f.id_pes = @idCli
+                   AND f.id_pes_ven = @idVen
+                   AND EXISTS (
+                       SELECT 1
+                         FROM public.fn_pes_tipo pt
+                        WHERE pt.id_pes = f.id_pes
+                          AND pt.tipo = 'CLI'
+                   )
             );
             """;
 
@@ -544,12 +555,18 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         await using var _t = tx;
 
         const string sql = """
-            SELECT id_pedido, nro_pedido, dt_venda, vr_total, vr_desconto, status, tipo
-              FROM public.vnd_pedido
-             WHERE id_emp = @idEmp
-               AND id_cli = @idCli
-               AND COALESCE(cnc, 'NAO') = 'NAO'
-             ORDER BY dt_venda DESC, hr_venda DESC
+            SELECT vp.id_pedido, vp.nro_pedido, vp.dt_venda, vp.vr_total, vp.vr_desconto, vp.status, vp.tipo
+              FROM public.vnd_pedido vp
+             WHERE vp.id_emp = @idEmp
+               AND vp.id_cli = @idCli
+               AND COALESCE(vp.cnc, 'NAO') = 'NAO'
+               AND EXISTS (
+                   SELECT 1
+                     FROM public.fn_pes_tipo pt
+                    WHERE pt.id_pes = vp.id_cli
+                      AND pt.tipo = 'CLI'
+               )
+             ORDER BY vp.dt_venda DESC, vp.hr_venda DESC
              LIMIT @limit;
             """;
 
@@ -816,7 +833,13 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
 
             const string cliSql = """
                 SELECT p.id_pes, f.id_motivo_bloqueio_cli, COALESCE(f.vr_credito_conv, 0),
-                       COALESCE(f.crediario_liberado, 'NAO'), f.id_pes_ven
+                       COALESCE(f.crediario_liberado, 'NAO'), f.id_pes_ven,
+                       EXISTS (
+                           SELECT 1
+                             FROM public.fn_pes_tipo pt
+                            WHERE pt.id_pes = p.id_pes
+                              AND pt.tipo = 'CLI'
+                       ) AS is_cli
                   FROM public.fn_pes p
                   LEFT JOIN public.fn_pes_fin f ON f.id_pes = p.id_pes AND f.id_emp = @idEmp
                  WHERE p.id_pes = @idCli
@@ -834,6 +857,12 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 }
                 else
                 {
+                    var isCli = !r.IsDBNull(5) && r.GetBoolean(5);
+                    if (!isCli)
+                    {
+                        issues.Add(new OrderValidationIssueDto("ERROR", "CLIENT_NOT_CLASSIFIED_CLI",
+                            $"Cadastro #{req.IdCli} não possui classificação CLI (cliente) em fn_pes_tipo no ANSG."));
+                    }
                     if (!r.IsDBNull(1))
                         issues.Add(new OrderValidationIssueDto("ERROR", "CLIENT_BLOCKED", "Cliente possui bloqueio financeiro/comercial no ANSG."));
                     limiteCredito = r.GetDecimal(2);
