@@ -8,6 +8,8 @@ import type {
   ContextoComercial,
   DashboardData,
   ErpDiagnostics,
+  ErpPedidoDetalhe,
+  ErpPedidoResumo,
   FormaPagamento,
   IntegrationAttempt,
   IntegrationMonitorSummary,
@@ -225,6 +227,12 @@ export const api = {
     const qs = status ? `?status=${encodeURIComponent(status)}` : '';
     return apiFetch<LocalOrder[]>(`/api/pedidos${qs}`);
   },
+
+  listarPedidosErp: (page = 1, pageSize = 20) =>
+    apiFetch<PagedResult<ErpPedidoResumo>>(`/api/pedidos/erp?page=${page}&pageSize=${pageSize}`),
+
+  obterPedidoErpDetalhe: (idPedido: string) =>
+    apiFetch<ErpPedidoDetalhe>(`/api/pedidos/erp/${encodeURIComponent(idPedido)}`),
 
   sincronizarPedido: (operationUuid: string) =>
     apiFetch<{ order: LocalOrder; integrated: boolean; blockedBySafetyFlag?: boolean; code?: string; message: string }>(

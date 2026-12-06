@@ -138,12 +138,24 @@ public sealed class PedidosController(
             verifiedApproval: approval);
         if (!reval.IsValid)
         {
-            const string msg = "Pedido rejeitado na revalidação comercial antes do envio ao ERP.";
-            localDb.UpdateOrderIntegrationState(order.OperationUuid, "rejeitado", null, msg, false, reval);
-            localDb.LogSyncError(order.OperationUuid, "COMMERCIAL_REVALIDATION_FAILED",
-                string.Join("; ", reval.Issues.Where(i => i.Severity == "ERROR").Select(i => i.Message)));
+            var errorDetails = reval.Issues
+                .Where(i => i.Severity == "ERROR")
+                .Select(i => $"[{i.Code}] {i.Message}")
+                .ToList();
+            var detailedMsg = errorDetails.Count > 0
+                ? $"Revalidação comercial bloqueou o envio: {string.Join(" | ", errorDetails)}"
+                : "Revalidação comercial bloqueou o envio do pedido.";
+            localDb.UpdateOrderIntegrationState(order.OperationUuid, "rejeitado", null, detailedMsg, false, reval);
+            localDb.LogSyncError(order.OperationUuid, "COMMERCIAL_REVALIDATION_FAILED", detailedMsg);
             var rejected = localDb.GetLocalOrder(order.OperationUuid, idEmp, isPriv, idVen)!;
-            return UnprocessableEntity(new { order = rejected, integrated = false, message = msg });
+            return UnprocessableEntity(new
+            {
+                order = rejected,
+                integrated = false,
+                code = "COMMERCIAL_REVALIDATION_FAILED",
+                issues = reval.Issues,
+                message = detailedMsg
+            });
         }
 
         // Marca persistente de envio em trânsito (proteção contra duplicidade em reinicialização da API)
@@ -249,6 +261,29 @@ public sealed class PedidosController(
             erpPedidoId = integrationResult.ErpPedidoId,
             message = integrationResult.Message
         });
+    }
+
+    [HttpGet("erp")]
+    public async Task<ActionResult<PagedResult<ErpPedidoResumoDto>>> ListarPedidosErp(
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20,
+        CancellationToken ct = default)
+    {
+        var (idEmp, idVen, isPriv, _, _) = GetContext();
+        var result = await ansgRepo.GetPedidosErpAsync(idEmp, isPriv ? null : idVen, page, pageSize, ct);
+        return Ok(result);
+    }
+
+    [HttpGet("erp/{idPedido}")]
+    public async Task<ActionResult<ErpPedidoDetalheDto>> ObterPedidoErpDetalhe(
+        string idPedido,
+        CancellationToken ct = default)
+    {
+        var (idEmp, idVen, isPriv, _, _) = GetContext();
+        var detail = await ansgRepo.GetPedidoErpDetalheAsync(idEmp, isPriv ? null : idVen, idPedido, ct);
+        if (detail is null)
+            return NotFound(new { message = "Pedido não encontrado no Nereus para esta empresa/vendedor." });
+        return Ok(detail);
     }
 
     [HttpGet("erros-sincronizacao")]

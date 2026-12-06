@@ -117,6 +117,46 @@ public sealed record ClienteHistoricoPedidoDto(
     string Status,
     string Tipo);
 
+public sealed record ErpPedidoResumoDto(
+    string IdPedido,
+    string NroPedido,
+    long IdEmp,
+    string EmpresaNome,
+    long IdCli,
+    string ClienteNome,
+    long IdVen,
+    string VendedorNome,
+    DateOnly DtVenda,
+    string? HrVenda,
+    string Tipo,
+    string Status,
+    string? Situacao,
+    decimal VrDesconto,
+    decimal VrTotal,
+    int QtdeItens);
+
+public sealed record ErpPedidoItemDto(
+    int Sequencia,
+    long IdProd,
+    string Descricao,
+    string Unidade,
+    decimal Qtde,
+    decimal VrVenda,
+    decimal VrDesconto,
+    decimal PerDesconto,
+    decimal VrTotal);
+
+public sealed record ErpPedidoPgtoDto(
+    int Sequencia,
+    long IdPgto,
+    string Descricao,
+    decimal VrPgto);
+
+public sealed record ErpPedidoDetalheDto(
+    ErpPedidoResumoDto Cabecalho,
+    IReadOnlyList<ErpPedidoItemDto> Itens,
+    IReadOnlyList<ErpPedidoPgtoDto> Pagamentos);
+
 public sealed record ProdutoDto(
     long IdProd,
     string Descricao,

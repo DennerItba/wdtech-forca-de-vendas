@@ -38,6 +38,7 @@ import { ClientesPage } from '@/pages/ClientesPage';
 import { DashboardPage } from '@/pages/DashboardPage';
 import { LoginPage } from '@/pages/LoginPage';
 import { MetasPage } from '@/pages/MetasPage';
+import { MeusPedidosPage } from '@/pages/MeusPedidosPage';
 import { ProdutosPage } from '@/pages/ProdutosPage';
 import { SincronizacaoPage } from '@/pages/SincronizacaoPage';
 import { SobrePage } from '@/pages/SobrePage';
@@ -578,7 +579,9 @@ export default function App() {
             />
           )}
 
-          {(tab === 'meus-pedidos' || tab === 'sincronizacao') && <SincronizacaoPage isOnline={isOnline} />}
+          {tab === 'meus-pedidos' && <MeusPedidosPage isOnline={isOnline} />}
+
+          {tab === 'sincronizacao' && <SincronizacaoPage isOnline={isOnline} />}
 
           {tab === 'metas' && <MetasPage />}
 

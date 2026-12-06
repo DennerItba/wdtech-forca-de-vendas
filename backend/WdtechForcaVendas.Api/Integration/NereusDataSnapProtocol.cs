@@ -21,6 +21,7 @@ public sealed record DataSnapVndPedidoHeader(
     [property: JsonPropertyName("ID_VEN")] long IdVen,
     [property: JsonPropertyName("TIPO")] string Tipo, // DAV | ORC
     [property: JsonPropertyName("DT_VENDA")] string DtVenda,
+    [property: JsonPropertyName("HR_VENDA")] string HrVenda,
     [property: JsonPropertyName("VR_DESCONTO")] decimal VrDesconto,
     [property: JsonPropertyName("PER_DESCONTO")] decimal PerDesconto,
     [property: JsonPropertyName("VR_TOTAL")] decimal VrTotal,
@@ -41,7 +42,10 @@ public sealed record DataSnapVndPedidoPgtoItem(
     [property: JsonPropertyName("SEQUENCIA")] int Sequencia,
     [property: JsonPropertyName("ID_PGTO")] long? IdPgto,
     [property: JsonPropertyName("PARCELAS")] int Parcelas,
-    [property: JsonPropertyName("VR_PGTO")] decimal VrPgto);
+    [property: JsonPropertyName("VR_PGTO")] decimal VrPgto,
+    [property: JsonPropertyName("VR_PGTO_D")] decimal VrPgtoD = 0m,
+    [property: JsonPropertyName("VR_PGTO_A")] decimal VrPgtoA = 0m,
+    [property: JsonPropertyName("VR_PGTO_T")] decimal VrPgtoT = 0m);
 
 public sealed record DataSnapCriteriaParameterValue(
     [property: JsonPropertyName("DataType")] int DataType,
@@ -93,9 +97,10 @@ public static class DataSnapProtocolMapper
             IdVen: canonical.IdVen,
             Tipo: canonical.TipoNereus,
             DtVenda: canonical.DtVenda.ToString("yyyy-MM-dd"),
-            VrDesconto: canonical.VrDesconto,
-            PerDesconto: canonical.PerDesconto,
-            VrTotal: canonical.VrTotal,
+            HrVenda: DateTime.Now.ToString("HH:mm:ss"),
+            VrDesconto: Math.Round(canonical.VrDesconto, 2),
+            PerDesconto: Math.Round(canonical.PerDesconto, 4),
+            VrTotal: Math.Round(canonical.VrTotal, 2),
             Obs: canonical.Observacoes,
             CodigoIntegracao: canonical.CodigoIntegracao);
 

@@ -718,6 +718,221 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         return list;
     }
 
+    public async Task<PagedResult<ErpPedidoResumoDto>> GetPedidosErpAsync(
+        long idEmp,
+        long? idVenFilter,
+        int page,
+        int pageSize,
+        CancellationToken ct)
+    {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 50);
+        var offset = (page - 1) * pageSize;
+
+        var (conn, tx) = await OpenReadOnlyAsync(ct);
+        await using var _c = conn;
+        await using var _t = tx;
+
+        const string countSql = """
+            SELECT COUNT(*)
+              FROM public.vnd_pedido vp
+             WHERE vp.id_emp = @idEmp
+               AND COALESCE(vp.cnc, 'NAO') = 'NAO'
+               AND (@idVen IS NULL OR vp.id_ven = @idVen);
+            """;
+
+        long total;
+        await using (var cmd = new NpgsqlCommand(countSql, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@idEmp", idEmp);
+            AddNullableBigInt(cmd, "@idVen", idVenFilter);
+            total = Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
+        }
+
+        const string sql = """
+            SELECT
+                vp.id_pedido,
+                COALESCE(vp.nro_pedido, ''),
+                vp.id_emp,
+                COALESCE(NULLIF(TRIM(emp.fantasia), ''), emp.razao, 'Empresa #' || vp.id_emp),
+                vp.id_cli,
+                COALESCE(NULLIF(TRIM(cli.fantasia), ''), cli.razao, 'Cliente #' || vp.id_cli),
+                vp.id_ven,
+                COALESCE(NULLIF(TRIM(ven.fantasia), ''), ven.razao, 'Vendedor #' || vp.id_ven),
+                vp.dt_venda,
+                vp.hr_venda::text,
+                COALESCE(vp.tipo, 'DAV'),
+                COALESCE(vp.status, 'ABERTO'),
+                vp.situacao,
+                COALESCE(vp.vr_desconto, 0),
+                COALESCE(vp.vr_total, 0),
+                COALESCE((SELECT COUNT(*) FROM public.vnd_pedido_prod p WHERE p.id_pedido = vp.id_pedido), 0)
+            FROM public.vnd_pedido vp
+            LEFT JOIN public.cg_emp emp ON emp.id_emp = vp.id_emp
+            LEFT JOIN public.fn_pes cli ON cli.id_pes = vp.id_cli
+            LEFT JOIN public.fn_pes ven ON ven.id_pes = vp.id_ven
+            WHERE vp.id_emp = @idEmp
+              AND COALESCE(vp.cnc, 'NAO') = 'NAO'
+              AND (@idVen IS NULL OR vp.id_ven = @idVen)
+            ORDER BY vp.dt_venda DESC, vp.hr_venda DESC
+            LIMIT @limit OFFSET @offset;
+            """;
+
+        var items = new List<ErpPedidoResumoDto>();
+        await using (var cmd = new NpgsqlCommand(sql, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@idEmp", idEmp);
+            AddNullableBigInt(cmd, "@idVen", idVenFilter);
+            cmd.Parameters.AddWithValue("@limit", pageSize);
+            cmd.Parameters.AddWithValue("@offset", offset);
+
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                items.Add(new ErpPedidoResumoDto(
+                    IdPedido: r.GetString(0),
+                    NroPedido: r.GetString(1),
+                    IdEmp: r.GetInt64(2),
+                    EmpresaNome: r.GetString(3),
+                    IdCli: r.GetInt64(4),
+                    ClienteNome: r.GetString(5),
+                    IdVen: r.GetInt64(6),
+                    VendedorNome: r.GetString(7),
+                    DtVenda: DateOnly.FromDateTime(r.GetDateTime(8)),
+                    HrVenda: r.IsDBNull(9) ? null : r.GetString(9),
+                    Tipo: r.GetString(10),
+                    Status: r.GetString(11),
+                    Situacao: r.IsDBNull(12) ? null : r.GetString(12),
+                    VrDesconto: r.GetDecimal(13),
+                    VrTotal: r.GetDecimal(14),
+                    QtdeItens: Convert.ToInt32(r.GetInt64(15))));
+            }
+        }
+
+        await tx.CommitAsync(ct);
+        return new PagedResult<ErpPedidoResumoDto>(items, page, pageSize, total);
+    }
+
+    public async Task<ErpPedidoDetalheDto?> GetPedidoErpDetalheAsync(
+        long idEmp,
+        long? idVenFilter,
+        string idPedido,
+        CancellationToken ct)
+    {
+        var (conn, tx) = await OpenReadOnlyAsync(ct);
+        await using var _c = conn;
+        await using var _t = tx;
+
+        const string hdrSql = """
+            SELECT
+                vp.id_pedido,
+                COALESCE(vp.nro_pedido, ''),
+                vp.id_emp,
+                COALESCE(NULLIF(TRIM(emp.fantasia), ''), emp.razao, 'Empresa #' || vp.id_emp),
+                vp.id_cli,
+                COALESCE(NULLIF(TRIM(cli.fantasia), ''), cli.razao, 'Cliente #' || vp.id_cli),
+                vp.id_ven,
+                COALESCE(NULLIF(TRIM(ven.fantasia), ''), ven.razao, 'Vendedor #' || vp.id_ven),
+                vp.dt_venda,
+                vp.hr_venda::text,
+                COALESCE(vp.tipo, 'DAV'),
+                COALESCE(vp.status, 'ABERTO'),
+                vp.situacao,
+                COALESCE(vp.vr_desconto, 0),
+                COALESCE(vp.vr_total, 0)
+            FROM public.vnd_pedido vp
+            LEFT JOIN public.cg_emp emp ON emp.id_emp = vp.id_emp
+            LEFT JOIN public.fn_pes cli ON cli.id_pes = vp.id_cli
+            LEFT JOIN public.fn_pes ven ON ven.id_pes = vp.id_ven
+            WHERE vp.id_pedido = @idPedido
+              AND vp.id_emp = @idEmp
+              AND (@idVen IS NULL OR vp.id_ven = @idVen)
+            LIMIT 1;
+            """;
+
+        ErpPedidoResumoDto? header = null;
+        await using (var cmd = new NpgsqlCommand(hdrSql, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@idPedido", idPedido.Trim());
+            cmd.Parameters.AddWithValue("@idEmp", idEmp);
+            AddNullableBigInt(cmd, "@idVen", idVenFilter);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            if (await r.ReadAsync(ct))
+            {
+                header = new ErpPedidoResumoDto(
+                    r.GetString(0), r.GetString(1), r.GetInt64(2), r.GetString(3),
+                    r.GetInt64(4), r.GetString(5), r.GetInt64(6), r.GetString(7),
+                    DateOnly.FromDateTime(r.GetDateTime(8)), r.IsDBNull(9) ? null : r.GetString(9),
+                    r.GetString(10), r.GetString(11), r.IsDBNull(12) ? null : r.GetString(12),
+                    r.GetDecimal(13), r.GetDecimal(14), 0);
+            }
+        }
+
+        if (header is null)
+        {
+            await tx.CommitAsync(ct);
+            return null;
+        }
+
+        const string itensSql = """
+            SELECT
+                COALESCE(pp.sequencia, 0),
+                pp.id_prod,
+                COALESCE(pr.descricao, 'Produto #' || pp.id_prod),
+                COALESCE(u.sigla, 'UN'),
+                COALESCE(pp.qtde, 0),
+                COALESCE(pp.vr_venda, 0),
+                COALESCE(pp.vr_desconto, 0),
+                COALESCE(pp.per_desconto, 0),
+                COALESCE(pp.vr_total, 0)
+            FROM public.vnd_pedido_prod pp
+            LEFT JOIN public.eq_prod pr ON pr.id_prod = pp.id_prod
+            LEFT JOIN public.tb_unid u ON u.id_unid = pr.id_unid_v
+            WHERE pp.id_pedido = @idPedido
+            ORDER BY pp.sequencia;
+            """;
+
+        var itens = new List<ErpPedidoItemDto>();
+        await using (var cmd = new NpgsqlCommand(itensSql, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@idPedido", idPedido.Trim());
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                itens.Add(new ErpPedidoItemDto(
+                    Convert.ToInt32(r.GetInt64(0)), r.GetInt64(1), r.GetString(2), r.GetString(3),
+                    r.GetDecimal(4), r.GetDecimal(5), r.GetDecimal(6), r.GetDecimal(7), r.GetDecimal(8)));
+            }
+        }
+
+        const string pgtosSql = """
+            SELECT
+                COALESCE(pg.sequencia, 1),
+                pg.id_pgto,
+                COALESCE(fp.descricao, 'Pagamento #' || pg.id_pgto),
+                COALESCE(pg.vr_pgto, 0)
+            FROM public.vnd_pedido_pgto pg
+            LEFT JOIN public.fn_pgto fp ON fp.id_pgto = pg.id_pgto
+            WHERE pg.id_pedido = @idPedido
+            ORDER BY pg.sequencia;
+            """;
+
+        var pgtos = new List<ErpPedidoPgtoDto>();
+        await using (var cmd = new NpgsqlCommand(pgtosSql, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@idPedido", idPedido.Trim());
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                pgtos.Add(new ErpPedidoPgtoDto(
+                    Convert.ToInt32(r.GetInt64(0)), r.GetInt64(1), r.GetString(2), r.GetDecimal(3)));
+            }
+        }
+
+        await tx.CommitAsync(ct);
+        return new ErpPedidoDetalheDto(header with { QtdeItens = itens.Count }, itens, pgtos);
+    }
+
     public async Task<PagedResult<ProdutoDto>> SearchProdutosAsync(
         long idEmp,
         string? query,

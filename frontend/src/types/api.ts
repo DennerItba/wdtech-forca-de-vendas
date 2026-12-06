@@ -97,6 +97,50 @@ export interface ClienteHistoricoPedido {
   tipo: string;
 }
 
+export interface ErpPedidoResumo {
+  idPedido: string;
+  nroPedido: string;
+  idEmp: number;
+  empresaNome: string;
+  idCli: number;
+  clienteNome: string;
+  idVen: number;
+  vendedorNome: string;
+  dtVenda: string;
+  hrVenda?: string | null;
+  tipo: string;
+  status: string;
+  situacao?: string | null;
+  vrDesconto: number;
+  vrTotal: number;
+  qtdeItens: number;
+}
+
+export interface ErpPedidoItem {
+  sequencia: number;
+  idProd: number;
+  descricao: string;
+  unidade: string;
+  qtde: number;
+  vrVenda: number;
+  vrDesconto: number;
+  perDesconto: number;
+  vrTotal: number;
+}
+
+export interface ErpPedidoPgto {
+  sequencia: number;
+  idPgto: number;
+  descricao: string;
+  vrPgto: number;
+}
+
+export interface ErpPedidoDetalhe {
+  cabecalho: ErpPedidoResumo;
+  itens: ErpPedidoItem[];
+  pagamentos: ErpPedidoPgto[];
+}
+
 export interface Produto {
   idProd: number;
   descricao: string;
