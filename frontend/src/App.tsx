@@ -1,17 +1,22 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Activity,
+  Building2,
+  ChevronDown,
+  ClipboardList,
   Download,
+  Home,
   Info,
-  LayoutDashboard,
   LogOut,
   Moon,
   Package,
+  PlusCircle,
   RefreshCw,
-  Settings,
+  Shield,
   ShoppingCart,
   Sun,
+  Target,
+  User as UserIcon,
   Users,
   Wifi,
   WifiOff,
@@ -28,17 +33,27 @@ import {
   saveOfflineOrder,
 } from '@/lib/indexedDb';
 import { generateUuid } from '@/lib/utils';
-import { AdminConfigPage } from '@/pages/AdminConfigPage';
+import { AdminAreaPage } from '@/pages/AdminAreaPage';
 import { ClientesPage } from '@/pages/ClientesPage';
 import { DashboardPage } from '@/pages/DashboardPage';
-import { IntegracoesMonitorPage } from '@/pages/IntegracoesMonitorPage';
 import { LoginPage } from '@/pages/LoginPage';
+import { MetasPage } from '@/pages/MetasPage';
 import { ProdutosPage } from '@/pages/ProdutosPage';
 import { SincronizacaoPage } from '@/pages/SincronizacaoPage';
 import { SobrePage } from '@/pages/SobrePage';
 import type { CartState, Cliente, FormaPagamento, LocalOrder, Produto, UserProfile } from '@/types/api';
 
-type TabKey = 'dashboard' | 'produtos' | 'clientes' | 'carrinho' | 'sincronizacao' | 'monitor' | 'admin' | 'sobre';
+type TabKey =
+  | 'inicio'
+  | 'novo-pedido'
+  | 'carteira'
+  | 'catalogo'
+  | 'meus-pedidos'
+  | 'metas'
+  | 'sincronizacao'
+  | 'carrinho'
+  | 'admin-area'
+  | 'sobre';
 
 function createEmptyCart(): CartState {
   return {
@@ -56,7 +71,7 @@ function createEmptyCart(): CartState {
 export default function App() {
   const qc = useQueryClient();
   const [user, setUser] = useState<UserProfile | null>(() => (getStoredToken() ? getStoredUser() : null));
-  const [tab, setTab] = useState<TabKey>('dashboard');
+  const [tab, setTab] = useState<TabKey>('inicio');
   const [darkMode, setDarkMode] = useState(true);
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [cart, setCart] = useState<CartState>(() => createEmptyCart());
@@ -66,30 +81,28 @@ export default function App() {
   const [installPrompt, setInstallPrompt] = useState<{ prompt: () => Promise<void> } | null>(null);
   const [showSplash, setShowSplash] = useState(true);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
 
   useEffect(() => {
-    const t = setTimeout(() => setShowSplash(false), 650);
+    const t = setTimeout(() => setShowSplash(false), 600);
     return () => clearTimeout(t);
   }, []);
 
-  // Redireciona automaticamente ao login se o JWT expirar ou for invalidado pelo servidor
   useEffect(() => {
     const onExpired = (e: Event) => {
       const detail = (e as CustomEvent<string>).detail;
       clearSession();
       setUser(null);
+      setUserMenuOpen(false);
       setSessionNotice(detail || 'Sua sessão no aplicativo expirou. Faça login novamente.');
     };
     window.addEventListener('wdtech:session-expired', onExpired);
     return () => window.removeEventListener('wdtech:session-expired', onExpired);
   }, []);
 
-  // Valida sessão restaurada do localStorage ao iniciar online
   useEffect(() => {
     if (!user || !isOnline) return;
-    api.me().catch(() => {
-      // Se retornar 401, o evento wdtech:session-expired já limpa a sessão e exibe o aviso
-    });
+    api.me().catch(() => {});
   }, [user, isOnline]);
 
   useEffect(() => {
@@ -101,12 +114,10 @@ export default function App() {
     return () => window.removeEventListener('beforeinstallprompt', handler);
   }, []);
 
-  // Tema claro/escuro
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
 
-  // Monitoramento online/offline
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
@@ -118,7 +129,6 @@ export default function App() {
     };
   }, []);
 
-  // Restaura carrinho persistente do IndexedDB
   useEffect(() => {
     loadCartFromIdb()
       .then((saved) => {
@@ -137,8 +147,15 @@ export default function App() {
 
   const showToast = (message: string) => {
     setToast(message);
-    setTimeout(() => setToast((cur) => (cur === message ? null : cur)), 4500);
+    setTimeout(() => setToast((cur) => (cur === message ? null : cur)), 4000);
   };
+
+  const contextoQuery = useQuery({
+    queryKey: ['contexto-comercial', user?.id],
+    queryFn: api.getContextoComercial,
+    enabled: !!user && isOnline,
+    staleTime: 5 * 60_000,
+  });
 
   const pgtosQuery = useQuery({
     queryKey: ['pagamentos'],
@@ -159,9 +176,8 @@ export default function App() {
   const pagamentos = pgtosQuery.data ?? offlinePgtos;
 
   const handleAddProduct = (prod: Produto, useAtacado: boolean) => {
-    const preco = useAtacado && prod.precoAtacado
-      ? prod.precoAtacado
-      : (prod.precoPromocional ?? prod.precoVarejo);
+    const preco =
+      useAtacado && prod.precoAtacado ? prod.precoAtacado : (prod.precoPromocional ?? prod.precoVarejo);
 
     updateCart((prev) => {
       const existing = prev.itens.find((i) => i.idProd === prod.idProd);
@@ -194,13 +210,13 @@ export default function App() {
         ],
       };
     });
-    showToast(`${prod.descricao} adicionado ao carrinho.`);
+    showToast(`${prod.descricao} incluído no pedido.`);
   };
 
   const handleSelectClient = (cli: Cliente) => {
     updateCart((prev) => ({ ...prev, cliente: cli }));
-    showToast(`Cliente ${cli.razao} selecionado.`);
-    setTab('produtos');
+    showToast(`Cliente ${cli.fantasia || cli.razao} selecionado para o pedido.`);
+    setTab('novo-pedido');
   };
 
   const handleSubmitOrder = async (asDraft: boolean) => {
@@ -234,8 +250,8 @@ export default function App() {
         const res = await api.salvarPedido(payload);
         showToast(
           res.wasDuplicate
-            ? 'Duplicidade prevenida por UUID: pedido já estava registrado.'
-            : `${cart.tipo} salvo na fila local (${res.order.status.toUpperCase()}).`
+            ? 'Duplicidade prevenida por UUID: pedido já registrado.'
+            : `${cart.tipo === 'ORCAMENTO' ? 'Orçamento' : 'Pedido'} salvo (${res.order.status.toUpperCase()}).`
         );
         qc.invalidateQueries({ queryKey: ['local-orders'] });
         qc.invalidateQueries({ queryKey: ['dashboard'] });
@@ -261,20 +277,20 @@ export default function App() {
         vrTotal,
         itens: cart.itens,
         erpIntegrado: false,
-        erpMensagem: 'Salvo no IndexedDB (modo offline). Aguardando reconexão para envio ao servidor local.',
+        erpMensagem: 'Salvo no IndexedDB (modo offline). Aguardando reconexão para sincronização.',
         createdAtUtc: new Date().toISOString(),
         updatedAtUtc: new Date().toISOString(),
         offlineOnly: true,
       };
       await saveOfflineOrder(offlineOrder);
-      showToast('Sem conexão: pedido salvo com segurança no IndexedDB (fila offline).');
+      showToast('Sem conexão: pedido salvo na fila offline.');
     } finally {
       setSubmitting(false);
       if (!asDraft) {
         const fresh = createEmptyCart();
         setCart(fresh);
         saveCartToIdb(fresh).catch(() => {});
-        setTab('sincronizacao');
+        setTab('meus-pedidos');
       }
     }
   };
@@ -296,34 +312,183 @@ export default function App() {
   }
 
   const isPrivileged = user.role === 'Admin' || user.role === 'Gerente';
-  const navItems: { key: TabKey; label: string; icon: typeof LayoutDashboard; mobileOnly?: boolean; adminOnly?: boolean }[] = [
-    { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { key: 'produtos', label: 'Catálogo', icon: Package },
-    { key: 'clientes', label: 'Clientes', icon: Users },
-    { key: 'carrinho', label: 'Carrinho', icon: ShoppingCart, mobileOnly: true },
-    { key: 'sincronizacao', label: 'Fila / Sync', icon: RefreshCw },
-    { key: 'monitor', label: 'Monitor Nereus', icon: Activity, adminOnly: true },
-    { key: 'admin', label: 'Config. ANSG', icon: Settings, adminOnly: true },
-    { key: 'sobre', label: 'Sobre', icon: Info },
+  const ctx = contextoQuery.data;
+  const empresaNome = ctx?.empresaFantasia ?? `Empresa #${user.idEmp}`;
+  const empresaCod = ctx?.idEmp ?? user.idEmp;
+  const vendedorNome = ctx?.vendedorNome ?? user.nome;
+  const vendedorCod = ctx?.idVen ?? user.idVen;
+
+  const commercialMenu: { key: TabKey; label: string; shortLabel: string; icon: typeof Home }[] = [
+    { key: 'inicio', label: 'Início', shortLabel: 'Início', icon: Home },
+    { key: 'novo-pedido', label: 'Novo Pedido', shortLabel: 'Pedido', icon: PlusCircle },
+    { key: 'carteira', label: 'Minha Carteira', shortLabel: 'Clientes', icon: Users },
+    { key: 'catalogo', label: 'Catálogo de Produtos', shortLabel: 'Catálogo', icon: Package },
+    { key: 'meus-pedidos', label: 'Meus Pedidos', shortLabel: 'Pedidos', icon: ClipboardList },
+    { key: 'metas', label: 'Metas e Desempenho', shortLabel: 'Metas', icon: Target },
+    { key: 'sincronizacao', label: 'Sincronização', shortLabel: 'Sync', icon: RefreshCw },
   ];
 
   return (
-    <div className="flex min-h-screen flex-col md:flex-row">
-      {/* Sidebar Desktop / Tablet */}
-      <aside className="hidden md:flex md:w-64 md:flex-col md:border-r md:border-[#00C8FF]/15 bg-[#030817] text-[#E8EDF5] shrink-0">
-        <div className="flex items-center gap-3 border-b border-white/10 px-4 py-4">
-          <BrandLogo size="sm" priority />
-          <div className="min-w-0">
-            <p className="text-xs font-extrabold tracking-[0.2em] text-[#00C8FF]">WDTECH</p>
-            <p className="text-sm font-bold leading-tight text-[#E8EDF5]">Força de Vendas</p>
-            <p className="truncate text-[10px] text-[#E8EDF5]/65">A tecnologia em suas mãos.</p>
+    <div className="flex min-h-screen flex-col bg-[var(--bg-primary)]">
+      {/* Cabeçalho Comercial Permanente */}
+      <header className="sticky top-0 z-40 flex min-h-16 items-center justify-between gap-3 border-b border-[#00C8FF]/15 bg-[#030817] px-3 py-2 text-[#E8EDF5] shadow-lg sm:px-5">
+        {/* Esquerda: Logomarca oficial WDTECH Força de Vendas */}
+        <button
+          type="button"
+          onClick={() => setTab('inicio')}
+          className="flex items-center gap-2.5 text-left cursor-pointer shrink-0"
+        >
+          <BrandLogo size="xs" priority />
+          <div className="leading-tight">
+            <p className="text-[11px] font-extrabold tracking-[0.2em] text-[#00C8FF]">WDTECH</p>
+            <p className="text-sm font-bold text-[#E8EDF5]">Força de Vendas</p>
+          </div>
+        </button>
+
+        {/* Direita: Empresa + Cód, Vendedor + Cód, Online/Offline, Menu Usuário */}
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          {/* Contexto Comercial Real (Somente Leitura) */}
+          <div className="hidden md:flex items-center gap-2.5 rounded-xl border border-[#00C8FF]/15 bg-white/5 px-3 py-1.5 text-xs">
+            <div className="flex items-center gap-1.5 border-r border-white/15 pr-2.5">
+              <Building2 className="h-3.5 w-3.5 text-[#00C8FF] shrink-0" />
+              <div className="leading-tight">
+                <p className="max-w-[160px] truncate font-bold text-[#E8EDF5]">{empresaNome}</p>
+                <p className="text-[10px] text-[#E8EDF5]/65">Cód. Emp #{empresaCod}</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <UserIcon className="h-3.5 w-3.5 text-[#7928FF] shrink-0" />
+              <div className="leading-tight">
+                <p className="max-w-[150px] truncate font-bold text-[#E8EDF5]">{vendedorNome}</p>
+                <p className="text-[10px] text-[#E8EDF5]/65">Cód. Ven #{vendedorCod}</p>
+              </div>
+            </div>
+          </div>
+
+          {/* Versão compacta Mobile do contexto real */}
+          <div className="flex md:hidden flex-col items-end text-right leading-tight min-w-0">
+            <span className="max-w-[125px] truncate text-[11px] font-bold text-[#00C8FF]">
+              {empresaNome} (#{empresaCod})
+            </span>
+            <span className="max-w-[125px] truncate text-[10px] text-[#E8EDF5]/75">
+              {vendedorNome} (#{vendedorCod})
+            </span>
+          </div>
+
+          {installPrompt && (
+            <Button
+              size="sm"
+              variant="primary"
+              className="hidden sm:inline-flex"
+              onClick={async () => {
+                await installPrompt.prompt();
+                setInstallPrompt(null);
+              }}
+            >
+              <Download className="h-3.5 w-3.5" />
+              Instalar
+            </Button>
+          )}
+
+          <Badge tone={isOnline ? 'emerald' : 'amber'} className="shrink-0">
+            {isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+            <span className="hidden sm:inline">{isOnline ? 'Online' : 'Offline'}</span>
+          </Badge>
+
+          {/* Menu do Usuário */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setUserMenuOpen((v) => !v)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#00C8FF]/25 bg-white/10 px-2.5 text-xs font-semibold text-[#E8EDF5] hover:bg-white/15 cursor-pointer"
+              aria-label="Menu do usuário"
+            >
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-gradient-to-br from-[#005BFF] to-[#7928FF] text-[11px] font-bold">
+                {vendedorNome.slice(0, 1).toUpperCase()}
+              </span>
+              <ChevronDown className="h-3.5 w-3.5 text-[#00C8FF]" />
+            </button>
+
+            {userMenuOpen && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setUserMenuOpen(false)} />
+                <div className="absolute right-0 z-50 mt-2 w-64 rounded-2xl border border-[#00C8FF]/25 bg-[#081126] p-2 text-xs text-[#E8EDF5] shadow-2xl animate-fade-in">
+                  <div className="border-b border-white/10 px-3 py-2.5">
+                    <p className="font-bold text-sm">{vendedorNome}</p>
+                    <p className="text-[11px] text-[#00C8FF]">
+                      {empresaNome} • Emp #{empresaCod}
+                    </p>
+                    <p className="text-[11px] text-[#E8EDF5]/65">
+                      {user.role} • Vendedor #{vendedorCod}
+                    </p>
+                  </div>
+
+                  <div className="py-1 space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDarkMode((d) => !d);
+                        setUserMenuOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 hover:bg-white/10 cursor-pointer"
+                    >
+                      {darkMode ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-[#00C8FF]" />}
+                      <span>{darkMode ? 'Alternar para Tema Claro' : 'Alternar para Tema Escuro'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab('sobre');
+                        setUserMenuOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 hover:bg-white/10 cursor-pointer"
+                    >
+                      <Info className="h-4 w-4 text-[#00C8FF]" />
+                      <span>Sobre o Aplicativo</span>
+                    </button>
+
+                    {isPrivileged && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTab('admin-area');
+                          setUserMenuOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-[#00C8FF] hover:bg-[#005BFF]/20 cursor-pointer"
+                      >
+                        <Shield className="h-4 w-4" />
+                        <span>Área Administrativa Restrita</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="border-t border-white/10 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        clearSession();
+                        setUser(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-rose-300 hover:bg-rose-500/15 cursor-pointer"
+                    >
+                      <LogOut className="h-4 w-4" />
+                      <span>Sair da Conta</span>
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         </div>
+      </header>
 
-        <nav className="flex-1 space-y-1 p-3">
-          {navItems
-            .filter((n) => !n.mobileOnly && (!n.adminOnly || isPrivileged))
-            .map((item) => {
+      <div className="flex flex-1 min-h-0">
+        {/* Menu Lateral Comercial (Desktop & Tablet) */}
+        <aside className="hidden md:flex md:w-60 md:flex-col md:border-r md:border-[#00C8FF]/15 bg-[#030817] text-[#E8EDF5] shrink-0">
+          <nav className="flex-1 space-y-1 p-3">
+            {commercialMenu.map((item) => {
               const Icon = item.icon;
               const active = tab === item.key;
               return (
@@ -331,117 +496,75 @@ export default function App() {
                   key={item.key}
                   type="button"
                   onClick={() => setTab(item.key)}
-                  className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-all cursor-pointer ${
+                  className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-all cursor-pointer ${
                     active
                       ? 'bg-gradient-to-r from-[#005BFF] to-[#00C8FF] text-white shadow-md shadow-[#005BFF]/25'
                       : 'text-[#E8EDF5]/75 hover:bg-white/10 hover:text-white'
                   }`}
                 >
-                  <Icon className="h-4 w-4" />
-                  <span>{item.label}</span>
+                  <span className="flex items-center gap-3">
+                    <Icon className="h-4 w-4" />
+                    <span>{item.label}</span>
+                  </span>
+                  {item.key === 'novo-pedido' && cart.itens.length > 0 && (
+                    <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-white/20 px-1.5 text-[11px] font-bold">
+                      {cart.itens.length}
+                    </span>
+                  )}
                 </button>
               );
             })}
-        </nav>
+          </nav>
 
-        <div className="border-t border-white/10 p-4 text-xs">
-          <p className="font-bold text-[#E8EDF5]">{user.nome}</p>
-          <p className="text-[#E8EDF5]/65">
-            {user.role} • Emp #{user.idEmp} • Ven #{user.idVen}
-          </p>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="mt-3 w-full justify-start text-rose-300 hover:bg-rose-500/15 hover:text-rose-200"
-            onClick={() => {
-              clearSession();
-              setUser(null);
-            }}
-          >
-            <LogOut className="h-4 w-4" />
-            Sair
-          </Button>
-        </div>
-      </aside>
-
-      {/* Conteúdo Principal */}
-      <div className="flex flex-1 flex-col min-w-0">
-        {/* Topbar */}
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 px-4 backdrop-blur-md">
-          <div className="flex items-center gap-2.5">
-            <BrandLogo size="xs" priority className="md:hidden" />
-            <div>
-              <h1 className="text-sm font-extrabold sm:text-base">
-                {navItems.find((n) => n.key === tab)?.label ?? 'WDTECH Força de Vendas'}
-              </h1>
-              <p className="hidden text-[11px] text-[var(--text-muted)] sm:block">
-                WDTECH Força de Vendas — A tecnologia em suas mãos.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {installPrompt && (
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={async () => {
-                  await installPrompt.prompt();
-                  setInstallPrompt(null);
-                }}
+          {isPrivileged && (
+            <div className="border-t border-white/10 p-3">
+              <button
+                type="button"
+                onClick={() => setTab('admin-area')}
+                className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold transition-all cursor-pointer ${
+                  tab === 'admin-area'
+                    ? 'bg-[#7928FF]/25 text-[#00C8FF] border border-[#7928FF]/40'
+                    : 'text-[#E8EDF5]/60 hover:bg-white/10 hover:text-[#E8EDF5]'
+                }`}
               >
-                <Download className="h-3.5 w-3.5" />
-                Instalar PWA
-              </Button>
-            )}
-            <Badge tone={isOnline ? 'emerald' : 'amber'}>
-              {isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-              {isOnline ? 'Online' : 'Offline'}
-            </Badge>
-            <Button
-              variant="secondary"
-              size="icon"
-              onClick={() => setTab('sobre')}
-              aria-label="Sobre o aplicativo"
-              title="Sobre o aplicativo"
-            >
-              <Info className="h-4 w-4 text-[#00C8FF]" />
-            </Button>
-            <Button
-              variant="secondary"
-              size="icon"
-              onClick={() => setDarkMode((d) => !d)}
-              aria-label="Alternar tema claro/escuro"
-            >
-              {darkMode ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-[#005BFF]" />}
-            </Button>
-          </div>
-        </header>
+                <Shield className="h-4 w-4" />
+                <span>Área Administrativa</span>
+              </button>
+            </div>
+          )}
+        </aside>
 
-        {toast && (
-          <div className="fixed bottom-20 right-4 z-50 rounded-xl border border-[#00C8FF]/35 bg-[#030817] px-4 py-2.5 text-xs font-semibold text-[#E8EDF5] shadow-xl md:bottom-6 animate-fade-in">
-            {toast}
-          </div>
-        )}
+        {/* Conteúdo Principal */}
+        <main className="flex-1 min-w-0 p-4 pb-24 md:p-6 md:pb-6">
+          {tab === 'inicio' && (
+            <DashboardPage
+              contexto={ctx}
+              onStartNewOrder={() => setTab('novo-pedido')}
+              onOpenCarteira={() => setTab('carteira')}
+              onOpenSync={() => setTab('sincronizacao')}
+            />
+          )}
 
-        <main className="flex-1 p-4 pb-24 md:p-6 md:pb-6">
-          {tab === 'dashboard' && <DashboardPage />}
-          {tab === 'produtos' && (
+          {(tab === 'novo-pedido' || tab === 'catalogo') && (
             <ProdutosPage
+              mode={tab === 'novo-pedido' ? 'novo-pedido' : 'catalogo'}
               cart={cart}
               user={user}
               pagamentos={pagamentos}
               isOnline={isOnline}
               onAddProduct={handleAddProduct}
               onUpdateCart={updateCart}
-              onSelectClientClick={() => setTab('clientes')}
+              onSelectClientClick={() => setTab('carteira')}
+              onOpenCartMobile={() => setTab('carrinho')}
               onSubmitOrder={handleSubmitOrder}
               submitting={submitting}
             />
           )}
-          {tab === 'clientes' && (
+
+          {tab === 'carteira' && (
             <ClientesPage selectedClientId={cart.cliente?.idCli} onSelectClient={handleSelectClient} />
           )}
+
           {tab === 'carrinho' && (
             <CartPanel
               cart={cart}
@@ -449,45 +572,58 @@ export default function App() {
               pagamentos={pagamentos}
               isOnline={isOnline}
               onUpdateCart={updateCart}
-              onSelectClientClick={() => setTab('clientes')}
+              onSelectClientClick={() => setTab('carteira')}
               onSubmitOrder={handleSubmitOrder}
               submitting={submitting}
             />
           )}
-          {tab === 'sincronizacao' && <SincronizacaoPage isOnline={isOnline} />}
-          {tab === 'monitor' && isPrivileged && <IntegracoesMonitorPage />}
-          {tab === 'admin' && isPrivileged && <AdminConfigPage />}
+
+          {(tab === 'meus-pedidos' || tab === 'sincronizacao') && <SincronizacaoPage isOnline={isOnline} />}
+
+          {tab === 'metas' && <MetasPage />}
+
+          {tab === 'admin-area' && isPrivileged && <AdminAreaPage />}
+
           {tab === 'sobre' && <SobrePage user={user} isOnline={isOnline} />}
         </main>
       </div>
 
-      {/* Bottom Navigation Mobile */}
-      <nav className="fixed bottom-0 left-0 right-0 z-40 flex items-center justify-around border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2 py-2 backdrop-blur-md md:hidden">
-        {navItems
-          .filter((n) => !n.adminOnly || isPrivileged)
-          .slice(0, 5)
-          .map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => setTab(item.key)}
-                className={`relative flex flex-col items-center gap-0.5 rounded-xl px-2.5 py-1 text-[10px] font-semibold ${
-                  active ? 'text-sky-400' : 'text-[var(--text-muted)]'
-                }`}
-              >
-                <Icon className="h-5 w-5" />
-                <span>{item.label}</span>
-                {item.key === 'carrinho' && cart.itens.length > 0 && (
-                  <span className="absolute right-1 top-0 flex h-4 min-w-4 items-center justify-center rounded-full bg-sky-500 px-1 text-[9px] font-bold text-white">
-                    {cart.itens.length}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+      {toast && (
+        <div className="fixed bottom-20 right-4 z-50 rounded-xl border border-[#00C8FF]/35 bg-[#030817] px-4 py-2.5 text-xs font-semibold text-[#E8EDF5] shadow-xl md:bottom-6 animate-fade-in">
+          {toast}
+        </div>
+      )}
+
+      {/* Barra Inferior Touchscreen (Smartphones) */}
+      <nav className="fixed bottom-0 left-0 right-0 z-40 flex items-center justify-around border-t border-[#00C8FF]/15 bg-[#030817]/95 px-1 py-2 text-[#E8EDF5] backdrop-blur-md md:hidden">
+        {[
+          { key: 'inicio' as TabKey, label: 'Início', icon: Home },
+          { key: 'novo-pedido' as TabKey, label: 'Vender', icon: PlusCircle },
+          { key: 'carteira' as TabKey, label: 'Clientes', icon: Users },
+          { key: 'carrinho' as TabKey, label: 'Carrinho', icon: ShoppingCart },
+          { key: 'meus-pedidos' as TabKey, label: 'Pedidos', icon: ClipboardList },
+        ].map((item) => {
+          const Icon = item.icon;
+          const active = tab === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setTab(item.key)}
+              className={`relative flex flex-col items-center gap-0.5 rounded-xl px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
+                active ? 'text-[#00C8FF]' : 'text-[#E8EDF5]/65'
+              }`}
+            >
+              <Icon className="h-5 w-5" />
+              <span>{item.label}</span>
+              {item.key === 'carrinho' && cart.itens.length > 0 && (
+                <span className="absolute right-1 top-0 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#005BFF] px-1 text-[9px] font-bold text-white">
+                  {cart.itens.length}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </nav>
     </div>
   );

@@ -26,6 +26,21 @@ export interface DailySalesPoint {
   quantidade: number;
 }
 
+export interface ContextoComercial {
+  idEmp: number;
+  empresaFantasia: string;
+  empresaRazao: string;
+  idVen: number;
+  vendedorNome: string;
+  role: string;
+}
+
+export interface CategoriaProduto {
+  idCategoria: number;
+  nome: string;
+  totalProdutos: number;
+}
+
 export interface DashboardData {
   vendasDia: number;
   pedidosDia: number;
@@ -41,6 +56,7 @@ export interface DashboardData {
   erpWriteEnabled: boolean;
   modoIntegracao: string;
   serieUltimos7Dias: DailySalesPoint[];
+  clientesAtendidosMes?: number;
 }
 
 export interface Cliente {
@@ -67,6 +83,8 @@ export interface Cliente {
   celular?: string | null;
   enderecoEntrega?: string | null;
   obs?: string | null;
+  cidade?: string | null;
+  ultimaCompra?: string | null;
 }
 
 export interface ClienteHistoricoPedido {
@@ -98,6 +116,7 @@ export interface Produto {
   descontoPadraoPct: number;
   descontoMaximoPct: number;
   emPromocao: boolean;
+  categoria?: string | null;
 }
 
 export interface FormaPagamento {

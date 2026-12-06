@@ -20,6 +20,22 @@ public sealed class CatalogoController(AnsgReadOnlyRepository ansgRepo, LocalOpe
         return (idEmp, idVen, role is "Admin" or "Gerente");
     }
 
+    [HttpGet("contexto-comercial")]
+    public async Task<ActionResult<ContextoComercialDto>> GetContextoComercial(CancellationToken ct)
+    {
+        var (idEmp, idVen, _) = GetScope();
+        var nomeFallback = User.FindFirstValue("nome") ?? User.Identity?.Name ?? "Vendedor";
+        var role = User.FindFirstValue(ClaimTypes.Role) ?? "Vendedor";
+        return Ok(await ansgRepo.GetContextoComercialAsync(idEmp, idVen, nomeFallback, role, ct));
+    }
+
+    [HttpGet("categorias")]
+    public async Task<ActionResult<IReadOnlyList<CategoriaProdutoDto>>> GetCategorias(CancellationToken ct)
+    {
+        var (idEmp, _, _) = GetScope();
+        return Ok(await ansgRepo.GetCategoriasAsync(idEmp, ct));
+    }
+
     [HttpGet("dashboard")]
     public async Task<ActionResult<DashboardDto>> GetDashboard(CancellationToken ct)
     {
@@ -92,12 +108,13 @@ public sealed class CatalogoController(AnsgReadOnlyRepository ansgRepo, LocalOpe
         [FromQuery] string? ean,
         [FromQuery] bool onlyPromocao = false,
         [FromQuery] bool onlyEmEstoque = false,
+        [FromQuery] long? idCategoria = null,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 24,
         CancellationToken ct = default)
     {
         var (idEmp, _, _) = GetScope();
-        var result = await ansgRepo.SearchProdutosAsync(idEmp, q, ean, onlyPromocao, onlyEmEstoque, page, pageSize, ct);
+        var result = await ansgRepo.SearchProdutosAsync(idEmp, q, ean, onlyPromocao, onlyEmEstoque, page, pageSize, ct, idCategoria);
         return Ok(result);
     }
 

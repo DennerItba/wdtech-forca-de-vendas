@@ -237,6 +237,84 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         return list;
     }
 
+    public async Task<ContextoComercialDto> GetContextoComercialAsync(
+        long idEmp,
+        long idVen,
+        string fallbackVendedorNome,
+        string role,
+        CancellationToken ct)
+    {
+        try
+        {
+            var (conn, tx) = await OpenReadOnlyAsync(ct);
+            await using var _c = conn;
+            await using var _t = tx;
+
+            string empFantasia = $"Empresa #{idEmp}";
+            string empRazao = empFantasia;
+            const string empSql = "SELECT COALESCE(NULLIF(TRIM(fantasia), ''), razao), COALESCE(razao, '') FROM public.cg_emp WHERE id_emp = @idEmp LIMIT 1;";
+            await using (var cmd = new NpgsqlCommand(empSql, conn, tx))
+            {
+                cmd.Parameters.AddWithValue("@idEmp", idEmp);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                if (await r.ReadAsync(ct))
+                {
+                    empFantasia = r.IsDBNull(0) ? empFantasia : r.GetString(0).Trim();
+                    empRazao = r.IsDBNull(1) ? empFantasia : r.GetString(1).Trim();
+                }
+            }
+
+            string venNome = fallbackVendedorNome;
+            if (idVen > 0)
+            {
+                const string venSql = "SELECT COALESCE(NULLIF(TRIM(fantasia), ''), razao) FROM public.fn_pes WHERE id_pes = @idVen LIMIT 1;";
+                await using var cmd = new NpgsqlCommand(venSql, conn, tx);
+                cmd.Parameters.AddWithValue("@idVen", idVen);
+                var val = await cmd.ExecuteScalarAsync(ct) as string;
+                if (!string.IsNullOrWhiteSpace(val))
+                    venNome = val.Trim();
+            }
+
+            await tx.CommitAsync(ct);
+            return new ContextoComercialDto(idEmp, empFantasia, empRazao, idVen, venNome, role);
+        }
+        catch
+        {
+            return new ContextoComercialDto(idEmp, $"Empresa #{idEmp}", $"Empresa #{idEmp}", idVen, fallbackVendedorNome, role);
+        }
+    }
+
+    public async Task<IReadOnlyList<CategoriaProdutoDto>> GetCategoriasAsync(long idEmp, CancellationToken ct)
+    {
+        var (conn, tx) = await OpenReadOnlyAsync(ct);
+        await using var _c = conn;
+        await using var _t = tx;
+
+        const string sql = """
+            SELECT d.id_dpto, COALESCE(NULLIF(TRIM(d.descricao), ''), 'OUTROS') AS nome, COUNT(DISTINCT pr.id_prod) AS total
+              FROM public.eq_prod pr
+              INNER JOIN public.eq_prod_com pc ON pc.id_prod = pr.id_prod AND pc.id_emp = @idEmp
+              INNER JOIN public.eq_dpto d ON d.id_dpto = pr.id_dpto_d
+             WHERE pc.vr_venda_atual > 0
+             GROUP BY d.id_dpto, d.descricao
+             ORDER BY total DESC, nome ASC
+             LIMIT 30;
+            """;
+
+        var list = new List<CategoriaProdutoDto>();
+        await using (var cmd = new NpgsqlCommand(sql, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@idEmp", idEmp);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                list.Add(new CategoriaProdutoDto(r.GetInt64(0), r.GetString(1), r.GetInt64(2)));
+            }
+        }
+        await tx.CommitAsync(ct);
+        return list;
+    }
+
     public async Task<DashboardDto> GetDashboardAsync(
         long idEmp,
         long? idVenFilter,
@@ -255,7 +333,8 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     COALESCE(SUM(CASE WHEN dt_venda = CURRENT_DATE THEN vr_total ELSE 0 END), 0) AS vendas_dia,
                     COUNT(CASE WHEN dt_venda = CURRENT_DATE THEN 1 END) AS pedidos_dia,
                     COALESCE(SUM(CASE WHEN date_trunc('month', dt_venda) = date_trunc('month', CURRENT_DATE) THEN vr_total ELSE 0 END), 0) AS vendas_mes,
-                    COUNT(CASE WHEN date_trunc('month', dt_venda) = date_trunc('month', CURRENT_DATE) THEN 1 END) AS pedidos_mes
+                    COUNT(CASE WHEN date_trunc('month', dt_venda) = date_trunc('month', CURRENT_DATE) THEN 1 END) AS pedidos_mes,
+                    COUNT(DISTINCT CASE WHEN date_trunc('month', dt_venda) = date_trunc('month', CURRENT_DATE) THEN id_cli END) AS clientes_mes
                 FROM public.vnd_pedido
                 WHERE id_emp = @idEmp
                   AND COALESCE(cnc, 'NAO') = 'NAO'
@@ -264,7 +343,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 """;
 
             decimal vendasDia = 0, vendasMes = 0;
-            int pedidosDia = 0, pedidosMes = 0;
+            int pedidosDia = 0, pedidosMes = 0, clientesAtendidosMes = 0;
             await using (var cmd = new NpgsqlCommand(salesSql, conn, tx))
             {
                 cmd.Parameters.AddWithValue("@idEmp", idEmp);
@@ -276,6 +355,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     pedidosDia = Convert.ToInt32(r.GetInt64(1));
                     vendasMes = r.GetDecimal(2);
                     pedidosMes = Convert.ToInt32(r.GetInt64(3));
+                    clientesAtendidosMes = Convert.ToInt32(r.GetInt64(4));
                 }
             }
 
@@ -361,7 +441,8 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 NereusConectado: true,
                 ErpWriteEnabled: appOptions.ErpWriteEnabled,
                 ModoIntegracao: appOptions.ErpWriteEnabled ? "HOMOLOGADO" : "SOMENTE_LEITURA_LOCAL",
-                SerieUltimos7Dias: points);
+                SerieUltimos7Dias: points,
+                ClientesAtendidosMes: clientesAtendidosMes);
         }
         catch
         {
@@ -472,7 +553,12 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 e.n_fone,
                 e.n_celular,
                 TRIM(BOTH ' ' FROM COALESCE(e.e_endereco, '') || ' ' || COALESCE(e.e_nro_endereco, '')),
-                p.obs_v
+                p.obs_v,
+                CASE
+                    WHEN e.cidade IS NOT NULL AND e.uf IS NOT NULL THEN e.cidade || ' - ' || e.uf
+                    ELSE e.cidade
+                END,
+                uc.ultima_compra
             FROM public.fn_pes p
             LEFT JOIN LATERAL (
                 SELECT id_pes_ven, vr_credito_conv, vr_credito_chq, crediario_liberado,
@@ -482,14 +568,23 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                  LIMIT 1
             ) f ON TRUE
             LEFT JOIN LATERAL (
-                SELECT n_endereco, n_nro_endereco, n_bairro, n_cep, n_fone, n_celular,
-                       e_endereco, e_nro_endereco
-                  FROM public.fn_pes_end
-                 WHERE id_pes = p.id_pes
+                SELECT pe.n_endereco, pe.n_nro_endereco, pe.n_bairro, pe.n_cep, pe.n_fone, pe.n_celular,
+                       pe.e_endereco, pe.e_nro_endereco, m.municipio AS cidade, u.uf AS uf
+                  FROM public.fn_pes_end pe
+                  LEFT JOIN public.tb_municipio m ON m.id_municipio = pe.id_n_municipio
+                  LEFT JOIN public.tb_uf u ON u.id_uf = m.id_uf
+                 WHERE pe.id_pes = p.id_pes
                  LIMIT 1
             ) e ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT MAX(vp.dt_venda) AS ultima_compra
+                  FROM public.vnd_pedido vp
+                 WHERE vp.id_emp = @idEmp
+                   AND vp.id_cli = p.id_pes
+                   AND COALESCE(vp.cnc, 'NAO') = 'NAO'
+            ) uc ON TRUE
             {whereClause}
-            ORDER BY p.razao
+            ORDER BY CASE WHEN @idVen IS NOT NULL AND f.id_pes_ven = @idVen THEN 0 ELSE 1 END, p.razao
             LIMIT @limit OFFSET @offset;
             """;
 
@@ -531,7 +626,9 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     Telefone: r.IsDBNull(19) ? null : r.GetString(19),
                     Celular: r.IsDBNull(20) ? null : r.GetString(20),
                     EnderecoEntrega: r.IsDBNull(21) ? null : r.GetString(21),
-                    Obs: r.IsDBNull(22) ? null : r.GetString(22)));
+                    Obs: r.IsDBNull(22) ? null : r.GetString(22),
+                    Cidade: r.IsDBNull(23) ? null : r.GetString(23),
+                    UltimaCompra: r.IsDBNull(24) ? null : DateOnly.FromDateTime(r.GetDateTime(24))));
             }
         }
 
@@ -629,7 +726,8 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         bool onlyEmEstoque,
         int page,
         int pageSize,
-        CancellationToken ct)
+        CancellationToken ct,
+        long? idCategoria = null)
     {
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
@@ -646,6 +744,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             FROM public.eq_prod pr
             INNER JOIN public.eq_prod_com pc ON pc.id_prod = pr.id_prod AND pc.id_emp = @idEmp
             LEFT JOIN public.tb_unid u ON u.id_unid = pr.id_unid_v
+            LEFT JOIN public.eq_dpto dpto ON dpto.id_dpto = pr.id_dpto_d
             LEFT JOIN LATERAL (
                 SELECT ean13
                   FROM public.eq_prod_ean
@@ -702,6 +801,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                   )
               AND (NOT @onlyPromocao OR promo.promo_preco IS NOT NULL)
               AND (NOT @onlyEmEstoque OR COALESCE(est.estoque_total, 0) > 0)
+              AND (@idCategoria IS NULL OR pr.id_dpto_d = @idCategoria)
             """;
 
         var countSql = $"SELECT COUNT(*) {baseJoins};";
@@ -714,6 +814,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             AddNullableText(countCmd, "@ean", eanClean);
             countCmd.Parameters.AddWithValue("@onlyPromocao", onlyPromocao);
             countCmd.Parameters.AddWithValue("@onlyEmEstoque", onlyEmEstoque);
+            AddNullableBigInt(countCmd, "@idCategoria", idCategoria);
             total = Convert.ToInt64(await countCmd.ExecuteScalarAsync(ct));
         }
 
@@ -735,7 +836,8 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 COALESCE(est.estoque_total, 0),
                 COALESCE(est.estoque_min, 0),
                 COALESCE(pc.per_desc_padrao, 0),
-                COALESCE(pc.per_desc_maximo, 0)
+                COALESCE(pc.per_desc_maximo, 0),
+                dpto.descricao
             {baseJoins}
             ORDER BY pr.descricao
             LIMIT @limit OFFSET @offset;
@@ -750,6 +852,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             AddNullableText(cmd, "@ean", eanClean);
             cmd.Parameters.AddWithValue("@onlyPromocao", onlyPromocao);
             cmd.Parameters.AddWithValue("@onlyEmEstoque", onlyEmEstoque);
+            AddNullableBigInt(cmd, "@idCategoria", idCategoria);
             cmd.Parameters.AddWithValue("@limit", pageSize);
             cmd.Parameters.AddWithValue("@offset", offset);
 
@@ -775,7 +878,8 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     EstoqueMinimo: r.GetDecimal(14),
                     DescontoPadraoPct: r.GetDecimal(15),
                     DescontoMaximoPct: r.GetDecimal(16),
-                    EmPromocao: promoPreco.HasValue));
+                    EmPromocao: promoPreco.HasValue,
+                    Categoria: r.IsDBNull(17) ? null : r.GetString(17)));
             }
         }
 

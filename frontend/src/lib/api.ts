@@ -2,8 +2,10 @@ import type {
   AdminErpConfigView,
   AdminSystemPanel,
   AuditLog,
+  CategoriaProduto,
   Cliente,
   ClienteHistoricoPedido,
+  ContextoComercial,
   DashboardData,
   ErpDiagnostics,
   FormaPagamento,
@@ -167,6 +169,10 @@ export const api = {
       body: JSON.stringify({ username, password, motivo, operationUuid, maxDiscountPct }),
     }),
 
+  getContextoComercial: () => apiFetch<ContextoComercial>('/api/contexto-comercial'),
+
+  getCategorias: () => apiFetch<CategoriaProduto[]>('/api/categorias'),
+
   getDashboard: () => apiFetch<DashboardData>('/api/dashboard'),
 
   searchClientes: (params: { q?: string; onlyCarteira?: boolean; page?: number; pageSize?: number }) => {
@@ -186,6 +192,7 @@ export const api = {
     ean?: string;
     onlyPromocao?: boolean;
     onlyEmEstoque?: boolean;
+    idCategoria?: number;
     page?: number;
     pageSize?: number;
   }) => {
@@ -194,6 +201,7 @@ export const api = {
     if (params.ean) qs.set('ean', params.ean);
     if (params.onlyPromocao) qs.set('onlyPromocao', 'true');
     if (params.onlyEmEstoque) qs.set('onlyEmEstoque', 'true');
+    if (params.idCategoria) qs.set('idCategoria', String(params.idCategoria));
     qs.set('page', String(params.page ?? 1));
     qs.set('pageSize', String(params.pageSize ?? 24));
     return apiFetch<PagedResult<Produto>>(`/api/produtos?${qs.toString()}`);

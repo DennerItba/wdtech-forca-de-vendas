@@ -46,6 +46,19 @@ public sealed record VendedorDto(
     string? Fantasia,
     string? Email);
 
+public sealed record ContextoComercialDto(
+    long IdEmp,
+    string EmpresaFantasia,
+    string EmpresaRazao,
+    long IdVen,
+    string VendedorNome,
+    string Role);
+
+public sealed record CategoriaProdutoDto(
+    long IdCategoria,
+    string Nome,
+    long TotalProdutos);
+
 public sealed record DashboardDto(
     decimal VendasDia,
     int PedidosDia,
@@ -60,7 +73,8 @@ public sealed record DashboardDto(
     bool NereusConectado,
     bool ErpWriteEnabled,
     string ModoIntegracao,
-    IReadOnlyList<DailySalesPointDto> SerieUltimos7Dias);
+    IReadOnlyList<DailySalesPointDto> SerieUltimos7Dias,
+    int ClientesAtendidosMes = 0);
 
 public sealed record DailySalesPointDto(
     string Data,
@@ -90,7 +104,9 @@ public sealed record ClienteDto(
     string? Telefone,
     string? Celular,
     string? EnderecoEntrega,
-    string? Obs);
+    string? Obs,
+    string? Cidade = null,
+    DateOnly? UltimaCompra = null);
 
 public sealed record ClienteHistoricoPedidoDto(
     string IdPedido,
@@ -119,7 +135,8 @@ public sealed record ProdutoDto(
     decimal EstoqueMinimo,
     decimal DescontoPadraoPct,
     decimal DescontoMaximoPct,
-    bool EmPromocao);
+    bool EmPromocao,
+    string? Categoria = null);
 
 public sealed record FormaPagamentoDto(
     long IdPgto,

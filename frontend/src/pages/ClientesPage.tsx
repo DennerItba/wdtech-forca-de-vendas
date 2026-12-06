@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
+  Calendar,
   CheckCircle2,
   CreditCard,
   History,
@@ -8,7 +9,7 @@ import {
   Phone,
   Search,
   ShieldAlert,
-  UserCheck,
+  ShoppingCart,
   Users,
   X,
 } from 'lucide-react';
@@ -35,7 +36,7 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
     const t = setTimeout(() => {
       setDebounced(search);
       setPage(1);
-    }, 280);
+    }, 260);
     return () => clearTimeout(t);
   }, [search]);
 
@@ -71,26 +72,26 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
             <Input
-              placeholder="Pesquisar por nome, razão social, CPF, CNPJ ou código..."
+              placeholder="Buscar cliente por nome, razão social, CPF/CNPJ ou código..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="pl-9"
+              className="pl-9 h-11"
             />
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               variant={onlyCarteira ? 'primary' : 'secondary'}
-              size="sm"
+              size="md"
               onClick={() => {
                 setOnlyCarteira((v) => !v);
                 setPage(1);
               }}
             >
               <Users className="h-4 w-4" />
-              Minha Carteira
+              Somente Minha Carteira
             </Button>
             {data && (
-              <Badge tone="blue">{data.totalCount.toLocaleString('pt-BR')} clientes</Badge>
+              <Badge tone="blue">{data.totalCount.toLocaleString('pt-BR')} clientes (CLI)</Badge>
             )}
           </div>
         </div>
@@ -99,9 +100,13 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
       {isLoading ? (
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           {Array.from({ length: 6 }).map((_, i) => (
-            <Card key={i} className="h-40 animate-pulse bg-[var(--bg-elevated)]/40" />
+            <Card key={i} className="h-44 animate-pulse bg-[var(--bg-elevated)]/40" />
           ))}
         </div>
+      ) : items.length === 0 ? (
+        <Card className="p-10 text-center text-sm text-[var(--text-muted)]">
+          Nenhum cliente encontrado para os filtros aplicados.
+        </Card>
       ) : (
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           {items.map((cli) => {
@@ -110,15 +115,15 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
               <Card
                 key={cli.idCli}
                 className={`flex flex-col justify-between p-4 transition-all ${
-                  isSelected ? 'border-sky-400 ring-2 ring-sky-500/25' : 'hover:border-sky-500/40'
+                  isSelected ? 'border-[#00C8FF] ring-2 ring-[#00C8FF]/25' : 'hover:border-[#00C8FF]/40'
                 }`}
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-bold">{cli.razao}</p>
-                      {cli.fantasia && (
-                        <p className="truncate text-xs text-[var(--text-muted)]">{cli.fantasia}</p>
+                      <p className="truncate text-sm font-bold">{cli.fantasia || cli.razao}</p>
+                      {cli.fantasia && cli.fantasia !== cli.razao && (
+                        <p className="truncate text-xs text-[var(--text-muted)]">{cli.razao}</p>
                       )}
                     </div>
                     <Badge tone="slate">#{cli.idCli}</Badge>
@@ -133,25 +138,36 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
                     ) : cli.crediarioLiberado ? (
                       <Badge tone="emerald">Crediário Liberado</Badge>
                     ) : (
-                      <Badge tone="slate">À Vista / Padrão</Badge>
+                      <Badge tone="slate">Situação Normal</Badge>
                     )}
                   </div>
 
-                  <div className="mt-3 space-y-1 text-xs text-[var(--text-muted)]">
-                    <p className="flex items-center gap-1.5">
-                      <CreditCard className="h-3.5 w-3.5 text-sky-400" />
-                      Limite Convênio: <strong className="text-[var(--text-primary)]">{formatBRL(cli.limiteCreditoConvenio)}</strong>
-                      {cli.maxParcelas ? ` • Até ${cli.maxParcelas}x` : ''}
+                  <div className="mt-3 grid grid-cols-1 gap-1.5 text-xs text-[var(--text-muted)] sm:grid-cols-2">
+                    <p className="flex items-center gap-1.5 truncate">
+                      <MapPin className="h-3.5 w-3.5 shrink-0 text-[#00C8FF]" />
+                      <span className="truncate">{cli.cidade || cli.bairro || 'Cidade não informada'}</span>
                     </p>
-                    {(cli.endereco || cli.bairro) && (
-                      <p className="flex items-center gap-1.5 truncate">
-                        <MapPin className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                        {[cli.endereco, cli.bairro, cli.cep].filter(Boolean).join(' • ')}
+                    <p className="flex items-center gap-1.5">
+                      <Calendar className="h-3.5 w-3.5 shrink-0 text-[#00C8FF]" />
+                      Última compra:{' '}
+                      <strong className="text-[var(--text-primary)]">
+                        {cli.ultimaCompra
+                          ? new Date(`${cli.ultimaCompra}T00:00:00`).toLocaleDateString('pt-BR')
+                          : 'Sem registro'}
+                      </strong>
+                    </p>
+                    {cli.limiteCreditoConvenio > 0 && (
+                      <p className="flex items-center gap-1.5">
+                        <CreditCard className="h-3.5 w-3.5 shrink-0 text-[#00C8FF]" />
+                        Limite:{' '}
+                        <strong className="text-[var(--text-primary)]">
+                          {formatBRL(cli.limiteCreditoConvenio)}
+                        </strong>
                       </p>
                     )}
                     {(cli.celular || cli.telefone) && (
                       <p className="flex items-center gap-1.5">
-                        <Phone className="h-3.5 w-3.5 text-sky-400" />
+                        <Phone className="h-3.5 w-3.5 shrink-0 text-[#00C8FF]" />
                         {cli.celular || cli.telefone}
                       </p>
                     )}
@@ -164,17 +180,17 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
                     Histórico
                   </Button>
                   <Button
-                    size="sm"
+                    size="md"
                     variant={isSelected ? 'success' : 'primary'}
                     onClick={() => onSelectClient(cli)}
                   >
                     {isSelected ? (
                       <>
-                        <CheckCircle2 className="h-3.5 w-3.5" /> Selecionado
+                        <CheckCircle2 className="h-4 w-4" /> Cliente no Pedido
                       </>
                     ) : (
                       <>
-                        <UserCheck className="h-3.5 w-3.5" /> Vender p/ Cliente
+                        <ShoppingCart className="h-4 w-4" /> Iniciar Pedido
                       </>
                     )}
                   </Button>
@@ -210,8 +226,10 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
           <Card className="w-full max-w-lg p-5 shadow-2xl animate-fade-in">
             <div className="mb-4 flex items-center justify-between">
               <div>
-                <h3 className="text-base font-bold">Histórico de Compras (ANSG)</h3>
-                <p className="text-xs text-[var(--text-muted)]">{historyClient.razao}</p>
+                <h3 className="text-base font-bold">Histórico de Compras</h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  #{historyClient.idCli} • {historyClient.razao}
+                </p>
               </div>
               <Button variant="ghost" size="icon" onClick={() => setHistoryClient(null)}>
                 <X className="h-4 w-4" />
@@ -237,7 +255,7 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
                       </p>
                     </div>
                     <div className="text-right">
-                      <p className="font-bold text-sky-400">{formatBRL(ped.vrTotal)}</p>
+                      <p className="font-bold text-[#00C8FF]">{formatBRL(ped.vrTotal)}</p>
                       <Badge tone={ped.status === 'FECHADO' ? 'emerald' : 'blue'}>{ped.status}</Badge>
                     </div>
                   </div>
