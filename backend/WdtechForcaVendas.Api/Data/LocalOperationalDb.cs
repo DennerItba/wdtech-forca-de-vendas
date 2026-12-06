@@ -373,7 +373,7 @@ public sealed class LocalOperationalDb
         var effectivePass = string.IsNullOrEmpty(req.Password) ? current.Password : req.Password;
         var effectiveToken = string.IsNullOrEmpty(req.AuthToken) ? current.AuthToken : req.AuthToken;
         var effectivePath = string.IsNullOrWhiteSpace(req.OrderPath)
-            ? "/datasnap/rest/TDynamicServerModuleSession/CallMethodOnServerJSON"
+            ? "/datasnap/rest/TDynamicServerModuleSession/%22CallMethodOnServerJSON%22/PRV_TB_PDV/ProcPedido/"
             : req.OrderPath.Trim();
 
         using var conn = OpenConnection();
@@ -1016,18 +1016,26 @@ public sealed class LocalOperationalDb
             }
         }
 
-        var endpointConfigured = !string.IsNullOrWhiteSpace(appOptions.NereusIntermediaryBaseUrl)
-            && !string.IsNullOrWhiteSpace(appOptions.NereusOrderPath);
+        var dsCfg = GetNereusDataSnapConfig();
+        var effectiveBaseUrl = !string.IsNullOrWhiteSpace(dsCfg.BaseUrl)
+            ? dsCfg.BaseUrl
+            : appOptions.NereusIntermediaryBaseUrl;
+        var effectivePath = !string.IsNullOrWhiteSpace(dsCfg.OrderPath)
+            ? dsCfg.OrderPath
+            : appOptions.NereusOrderPath;
+
+        var endpointConfigured = !string.IsNullOrWhiteSpace(effectiveBaseUrl)
+            && !string.IsNullOrWhiteSpace(effectivePath);
         var protocolStatus = !appOptions.ErpWriteEnabled
             ? "BLOQUEADO_SEGURANCA (ERP_WRITE_ENABLED=false)"
             : endpointConfigured
-                ? "CONFIGURADO_AGUARDANDO_HOMOLOGACAO"
-                : "PROTOCOLO_NATIVO_PENDENTE";
+                ? "INTEGRACAO_ATIVA_NEREUS"
+                : "SERVIDOR_NEREUS_NAO_CONFIGURADO";
 
         return new IntegrationMonitorSummaryDto(
             ErpWriteEnabled: appOptions.ErpWriteEnabled,
             NereusEndpointConfigured: endpointConfigured,
-            NereusIntermediaryBaseUrl: appOptions.NereusIntermediaryBaseUrl,
+            NereusIntermediaryBaseUrl: effectiveBaseUrl,
             ProtocolStatus: protocolStatus,
             TotalPedidosLocais: totalOrd,
             Rascunhos: rasc,
