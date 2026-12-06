@@ -11,9 +11,12 @@ import {
   Search,
   ShieldAlert,
   ShoppingCart,
+  UserPlus,
+  UserRoundPen,
   Users,
   X,
 } from 'lucide-react';
+import { ClienteEditorModal } from '@/components/ClienteEditorModal';
 import { Badge, Button, Card, Input } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { cacheCatalogSnapshot, loadCatalogSnapshot } from '@/lib/indexedDb';
@@ -34,6 +37,11 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
   const [page, setPage] = useState(1);
   const [historyClient, setHistoryClient] = useState<Cliente | null>(null);
   const [offlineClients, setOfflineClients] = useState<Cliente[]>([]);
+  const [editorState, setEditorState] = useState<{ open: boolean; idPes: number | null }>({
+    open: false,
+    idPes: null,
+  });
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -125,6 +133,14 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button
+              variant="primary"
+              size="sm"
+              onClick={() => setEditorState({ open: true, idPes: null })}
+            >
+              <UserPlus className="h-4 w-4" />
+              Novo Cliente
+            </Button>
+            <Button
               variant={onlyCarteira ? 'primary' : 'secondary'}
               size="sm"
               onClick={() => {
@@ -140,6 +156,14 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
             )}
           </div>
         </div>
+        {notice && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+            <span>{notice}</span>
+            <button type="button" onClick={() => setNotice(null)} className="text-emerald-200 hover:text-white cursor-pointer">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <div className="flex items-center gap-1.5">
@@ -257,11 +281,21 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
                   </div>
                 </div>
 
-                <div className="mt-4 flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
-                  <Button variant="ghost" size="sm" onClick={() => setHistoryClient(cli)}>
-                    <History className="h-3.5 w-3.5" />
-                    Histórico
-                  </Button>
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
+                  <div className="flex items-center gap-1">
+                    <Button variant="ghost" size="sm" onClick={() => setHistoryClient(cli)}>
+                      <History className="h-3.5 w-3.5" />
+                      Histórico
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setEditorState({ open: true, idPes: cli.idCli })}
+                    >
+                      <UserRoundPen className="h-3.5 w-3.5" />
+                      Editar Cliente
+                    </Button>
+                  </div>
                   <Button
                     size="md"
                     variant={isSelected ? 'success' : 'primary'}
@@ -347,6 +381,14 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
             )}
           </Card>
         </div>
+      )}
+      {/* Modal Manutenção de Cliente (Novo / Editar) */}
+      {editorState.open && (
+        <ClienteEditorModal
+          idPes={editorState.idPes}
+          onClose={() => setEditorState({ open: false, idPes: null })}
+          onSaved={(_, msg) => setNotice(msg)}
+        />
       )}
     </div>
   );

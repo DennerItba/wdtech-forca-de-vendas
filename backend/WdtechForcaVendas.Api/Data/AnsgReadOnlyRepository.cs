@@ -630,7 +630,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 TicketMedioMes: ticketMedio,
                 NereusConectado: true,
                 ErpWriteEnabled: appOptions.ErpWriteEnabled,
-                ModoIntegracao: appOptions.ErpWriteEnabled ? "HOMOLOGADO" : "SOMENTE_LEITURA_LOCAL",
+                ModoIntegracao: appOptions.ErpWriteEnabled ? "ATIVO" : "SOMENTE_LEITURA_LOCAL",
                 SerieUltimos7Dias: points,
                 ClientesAtendidosMes: clientesAtendidosMes);
         }
@@ -1456,7 +1456,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     if (!isCli)
                     {
                         issues.Add(new OrderValidationIssueDto("ERROR", "CLIENT_NOT_CLASSIFIED_CLI",
-                            $"Cadastro #{req.IdCli} não possui classificação CLI (cliente) em fn_pes_tipo no ANSG."));
+                            $"Este cadastro (#{req.IdCli}) não está classificado como cliente. Deseja atualizar o cadastro?"));
                     }
                     if (!r.IsDBNull(1))
                         issues.Add(new OrderValidationIssueDto("ERROR", "CLIENT_BLOCKED", "Cliente possui bloqueio financeiro/comercial no ANSG."));
@@ -1622,6 +1622,54 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 $"Não foi possível revalidar em tempo real no ANSG ({ex.Message}). Pedido mantido na fila local para revalidação posterior."));
             return new OrderRevalidationResultDto(true, requiresManager, subtotal, descontoTotal, Math.Max(0m, subtotal - descontoTotal), issues);
         }
+    }
+
+    public async Task<object> GetPessoaDiagnosticoReadOnlyAsync(long idPes, CancellationToken ct)
+    {
+        var (conn, tx) = await OpenReadOnlyAsync(ct);
+        await using var _c = conn;
+        await using var _t = tx;
+
+        async Task<List<Dictionary<string, object?>>> QueryRows(string sql, Action<NpgsqlCommand>? bind = null)
+        {
+            var rows = new List<Dictionary<string, object?>>();
+            await using var cmd = new NpgsqlCommand(sql, conn, tx);
+            bind?.Invoke(cmd);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                var d = new Dictionary<string, object?>();
+                for (var i = 0; i < r.FieldCount; i++)
+                    d[r.GetName(i)] = r.IsDBNull(i) ? null : r.GetValue(i);
+                rows.Add(d);
+            }
+            return rows;
+        }
+
+        var cols = await QueryRows("""
+            SELECT table_name, column_name, data_type, is_nullable, column_default
+              FROM information_schema.columns
+             WHERE table_schema = 'public'
+               AND table_name IN ('fn_pes', 'fn_pes_tipo', 'fn_pes_end')
+             ORDER BY table_name, ordinal_position;
+            """);
+
+        var triggers = await QueryRows("""
+            SELECT event_object_table, trigger_name, action_timing, event_manipulation, action_statement
+              FROM information_schema.triggers
+             WHERE trigger_schema = 'public'
+               AND event_object_table IN ('fn_pes', 'fn_pes_tipo', 'fn_pes_end')
+             ORDER BY event_object_table, trigger_name;
+            """);
+
+        var pessoa = await QueryRows("SELECT * FROM public.fn_pes WHERE id_pes = @id LIMIT 1;", c => c.Parameters.AddWithValue("@id", idPes));
+        var tipos = await QueryRows("SELECT * FROM public.fn_pes_tipo WHERE id_pes = @id;", c => c.Parameters.AddWithValue("@id", idPes));
+        var tiposDistintos = await QueryRows("SELECT tipo, COUNT(*) AS qtd FROM public.fn_pes_tipo GROUP BY tipo ORDER BY qtd DESC;");
+        var enderecos = await QueryRows("SELECT * FROM public.fn_pes_end WHERE id_pes = @id;", c => c.Parameters.AddWithValue("@id", idPes));
+        var situacoes = await QueryRows("SELECT * FROM public.tb_tipo_situacao ORDER BY 1 LIMIT 30;");
+
+        await tx.CommitAsync(ct);
+        return new { idPes, pessoa, tipos, tiposDistintos, enderecos, situacoes, triggers, cols };
     }
 
     public async Task<ErpOrderConfirmation> ConfirmOrderExistsAsync(

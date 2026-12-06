@@ -158,6 +158,10 @@ public sealed class AdminController(
     public async Task<ActionResult<ErpDiagnosticsDto>> GetDiagnostics(CancellationToken ct)
         => Ok(await ansgRepo.GetDiagnosticsAsync(ct));
 
+    [HttpGet("diagnostico/pessoa/{idPes:long}")]
+    public async Task<ActionResult<object>> GetPessoaDiagnostics(long idPes, CancellationToken ct)
+        => Ok(await ansgRepo.GetPessoaDiagnosticoReadOnlyAsync(idPes, ct));
+
     [HttpGet("painel")]
     public async Task<ActionResult<AdminSystemPanelDto>> GetSystemPanel(CancellationToken ct)
     {

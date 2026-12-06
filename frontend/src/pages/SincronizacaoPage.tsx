@@ -9,7 +9,9 @@ import {
   RefreshCw,
   ShieldAlert,
   UploadCloud,
+  UserRoundPen,
 } from 'lucide-react';
+import { ClienteEditorModal } from '@/components/ClienteEditorModal';
 import { Badge, Button, Card } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { deleteOfflineOrder, listOfflineOrders } from '@/lib/indexedDb';
@@ -37,6 +39,7 @@ export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPagePr
   const [offlineOrders, setOfflineOrders] = useState<LocalOrder[]>([]);
   const [syncingUuid, setSyncingUuid] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'info' | 'warn' | 'err'; text: string } | null>(null);
+  const [editingClientId, setEditingClientId] = useState<number | null>(null);
 
   const loadOffline = async () => {
     setOfflineOrders(await listOfflineOrders());
@@ -200,6 +203,18 @@ export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPagePr
                       {new Date(order.updatedAtUtc).toLocaleString('pt-BR')}
                     </p>
                     <div className="mt-2 flex flex-wrap justify-end gap-2">
+                      {!order.erpIntegrado &&
+                        order.erpMensagem &&
+                        /CLI|classificado como cliente/i.test(order.erpMensagem) && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => setEditingClientId(order.idCli)}
+                          >
+                            <UserRoundPen className="h-3.5 w-3.5" />
+                            Editar Cliente (CLI)
+                          </Button>
+                        )}
                       {onEditOrder && (order.status === 'rejeitado' || order.status === 'rascunho') && (
                         <Button size="sm" variant="primary" onClick={() => onEditOrder(order)}>
                           <FileEdit className="h-3.5 w-3.5" />
@@ -284,6 +299,16 @@ export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPagePr
           </div>
         )}
       </Card>
+      {editingClientId !== null && (
+        <ClienteEditorModal
+          idPes={editingClientId}
+          onClose={() => setEditingClientId(null)}
+          onSaved={(_, msg) => {
+            setFeedback({ type: 'info', text: `${msg} Agora você pode clicar em Enviar Pedido.` });
+            qc.invalidateQueries({ queryKey: ['local-orders'] });
+          }}
+        />
+      )}
     </div>
   );
 }

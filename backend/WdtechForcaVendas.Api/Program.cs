@@ -101,6 +101,7 @@ builder.Services.AddSingleton<JwtTokenService>();
 builder.Services.AddSingleton<LocalOperationalDb>();
 builder.Services.AddHttpClient("NereusIntermediary");
 builder.Services.AddSingleton<AnsgReadOnlyRepository>();
+builder.Services.AddSingleton<AnsgClienteMaintenanceService>();
 builder.Services.AddSingleton<IErpOrderConfirmationLookup>(sp => sp.GetRequiredService<AnsgReadOnlyRepository>());
 builder.Services.AddSingleton<INereusIntegrationAdapter, NereusIntegrationAdapter>();
 

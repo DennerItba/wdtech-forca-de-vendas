@@ -426,3 +426,65 @@ public sealed record AdminSystemPanelDto(
     int PedidosReconciliacao,
     int FalhasIntegracao,
     int UsuariosAtivos);
+
+public sealed record ClientePermissoesDto(
+    bool PodeConsultar,
+    bool PodeCadastrar,
+    bool PodeEditar,
+    bool PodeAlterarClassificacao);
+
+public sealed record MunicipioOptionDto(
+    long IdMunicipio,
+    string Municipio,
+    string Uf);
+
+public sealed record ClienteCadastroDto(
+    long IdPes,
+    string Razao,
+    string? Fantasia,
+    string TipoFj,
+    string? Cpf,
+    string? Cnpj,
+    string? InscricaoEstadual,
+    string? Telefone,
+    string? WhatsApp,
+    string? Email,
+    string? Endereco,
+    string? Numero,
+    string? Bairro,
+    string? Cep,
+    long? IdMunicipio,
+    string? Municipio,
+    string? Uf,
+    IReadOnlyList<string> Classificacoes,
+    bool PossuiCli,
+    long IdTipoSituacao,
+    string SituacaoDescricao,
+    string? Observacoes);
+
+public sealed record UpsertClienteRequest(
+    string Razao,
+    string? Fantasia,
+    string TipoFj,
+    string? Cpf,
+    string? Cnpj,
+    string? InscricaoEstadual,
+    string? Telefone,
+    string? WhatsApp,
+    string? Email,
+    string? Endereco,
+    string? Numero,
+    string? Bairro,
+    string? Cep,
+    long? IdMunicipio,
+    string? Municipio,
+    string? Uf,
+    bool AdicionarCli,
+    long? IdTipoSituacao,
+    string? Observacoes);
+
+public sealed record ClienteMaintenanceResultDto(
+    bool Success,
+    string Via,
+    string Message,
+    ClienteCadastroDto Cliente);

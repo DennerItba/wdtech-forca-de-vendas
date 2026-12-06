@@ -14,7 +14,9 @@ import {
   ShoppingCart,
   Trash2,
   UserCheck,
+  UserRoundPen,
 } from 'lucide-react';
+import { ClienteEditorModal } from '@/components/ClienteEditorModal';
 import { Badge, Button, Card, Input } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { buildWhatsAppMessage, formatBRL } from '@/lib/utils';
@@ -53,6 +55,7 @@ export function CartPanel({
   const [mgrPass, setMgrPass] = useState('');
   const [mgrReason, setMgrReason] = useState('');
   const [mgrError, setMgrError] = useState<string | null>(null);
+  const [editingClientId, setEditingClientId] = useState<number | null>(null);
 
   const subtotal = cart.itens.reduce((acc, i) => acc + i.precoUnitario * i.quantidade, 0);
   const descontoTotal = cart.itens.reduce(
@@ -436,16 +439,29 @@ export function CartPanel({
         )}
 
         {revalidation && revalidation.issues.length > 0 && (
-          <div className="max-h-24 space-y-1 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-[11px]">
+          <div className="max-h-32 space-y-1.5 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-[11px]">
             {revalidation.issues.map((iss, idx) => (
               <div
                 key={idx}
-                className={`flex items-start gap-1.5 ${
+                className={`flex flex-wrap items-center justify-between gap-1.5 ${
                   iss.severity === 'ERROR' ? 'text-rose-400' : 'text-amber-400'
                 }`}
               >
-                <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-                <span>{iss.message}</span>
+                <span className="flex items-start gap-1.5">
+                  <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                  <span>{iss.message}</span>
+                </span>
+                {iss.code === 'CLIENT_NOT_CLASSIFIED_CLI' && cart.cliente && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setEditingClientId(cart.cliente!.idCli)}
+                  >
+                    <UserRoundPen className="h-3 w-3" />
+                    Editar Cliente
+                  </Button>
+                )}
               </div>
             ))}
           </div>
@@ -563,6 +579,24 @@ export function CartPanel({
             </div>
           </form>
         </div>
+      )}
+      {/* Modal Edição Rápida de Cliente / Classificação CLI preservando carrinho e UUID */}
+      {editingClientId !== null && (
+        <ClienteEditorModal
+          idPes={editingClientId}
+          onClose={() => setEditingClientId(null)}
+          onSaved={(cliAtualizado) => {
+            onUpdateCart((prev) => ({
+              ...prev,
+              cliente: prev.cliente
+                ? { ...prev.cliente, razao: cliAtualizado.razao, fantasia: cliAtualizado.fantasia }
+                : prev.cliente,
+            }));
+            setTimeout(() => {
+              handleRevalidate().catch(() => {});
+            }, 150);
+          }}
+        />
       )}
     </Card>
   );

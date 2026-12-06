@@ -380,3 +380,70 @@ export interface AdminSystemPanel {
   falhasIntegracao: number;
   usuariosAtivos: number;
 }
+
+export interface ClientePermissoes {
+  podeConsultar: boolean;
+  podeCadastrar: boolean;
+  podeEditar: boolean;
+  podeAlterarClassificacao: boolean;
+}
+
+export interface MunicipioOption {
+  idMunicipio: number;
+  municipio: string;
+  uf: string;
+}
+
+export interface ClienteCadastro {
+  idPes: number;
+  razao: string;
+  fantasia?: string | null;
+  tipoFj: 'F' | 'J' | string;
+  cpf?: string | null;
+  cnpj?: string | null;
+  inscricaoEstadual?: string | null;
+  telefone?: string | null;
+  whatsApp?: string | null;
+  email?: string | null;
+  endereco?: string | null;
+  numero?: string | null;
+  bairro?: string | null;
+  cep?: string | null;
+  idMunicipio?: number | null;
+  municipio?: string | null;
+  uf?: string | null;
+  classificacoes: string[];
+  possuiCli: boolean;
+  idTipoSituacao: number;
+  situacaoDescricao: string;
+  observacoes?: string | null;
+}
+
+export interface UpsertClientePayload {
+  razao: string;
+  fantasia?: string | null;
+  tipoFj: 'F' | 'J';
+  cpf?: string | null;
+  cnpj?: string | null;
+  inscricaoEstadual?: string | null;
+  telefone?: string | null;
+  whatsApp?: string | null;
+  email?: string | null;
+  endereco?: string | null;
+  numero?: string | null;
+  bairro?: string | null;
+  cep?: string | null;
+  idMunicipio?: number | null;
+  municipio?: string | null;
+  uf?: string | null;
+  adicionarCli: boolean;
+  idTipoSituacao?: number | null;
+  observacoes?: string | null;
+}
+
+export interface ClienteMaintenanceResult {
+  success: boolean;
+  via: string;
+  message: string;
+  cliente: ClienteCadastro;
+}

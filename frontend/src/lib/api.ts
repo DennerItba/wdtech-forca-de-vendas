@@ -4,7 +4,10 @@ import type {
   AuditLog,
   CategoriaProduto,
   Cliente,
+  ClienteCadastro,
   ClienteHistoricoPedido,
+  ClienteMaintenanceResult,
+  ClientePermissoes,
   ContextoComercial,
   DashboardData,
   ErpDiagnostics,
@@ -16,10 +19,12 @@ import type {
   IntegrationMonitorSummary,
   LocalOrder,
   LoginResponse,
+  MunicipioOption,
   OrderRevalidationResult,
   PagedResult,
   Produto,
   SyncErrorLog,
+  UpsertClientePayload,
   UserProfile,
 } from '@/types/api';
 
@@ -203,6 +208,31 @@ export const api = {
 
   getClienteHistorico: (idCli: number) =>
     apiFetch<ClienteHistoricoPedido[]>(`/api/clientes/${idCli}/historico?limit=15`),
+
+  getClientePermissoes: () => apiFetch<ClientePermissoes>('/api/clientes/permissoes'),
+
+  getClienteCadastro: (idPes: number) =>
+    apiFetch<ClienteCadastro>(`/api/clientes/${idPes}/cadastro`),
+
+  searchMunicipios: (q?: string, uf?: string) => {
+    const p = new URLSearchParams();
+    if (q) p.set('q', q);
+    if (uf) p.set('uf', uf);
+    const qs = p.toString();
+    return apiFetch<MunicipioOption[]>(`/api/clientes/municipios${qs ? `?${qs}` : ''}`);
+  },
+
+  criarCliente: (body: UpsertClientePayload) =>
+    apiFetch<ClienteMaintenanceResult>('/api/clientes', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  atualizarCliente: (idPes: number, body: UpsertClientePayload) =>
+    apiFetch<ClienteMaintenanceResult>(`/api/clientes/${idPes}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
 
   searchProdutos: (params: {
     q?: string;
