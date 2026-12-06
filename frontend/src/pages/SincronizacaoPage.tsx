@@ -18,6 +18,7 @@ import type { LocalOrder, OrderQueueStatus } from '@/types/api';
 
 interface SincronizacaoPageProps {
   isOnline: boolean;
+  onEditOrder?: (order: LocalOrder) => void;
 }
 
 const STATUS_META: Record<
@@ -31,7 +32,7 @@ const STATUS_META: Record<
   resultado_desconhecido: { label: 'Reconciliação Obrigatória', tone: 'rose', icon: ShieldAlert },
 };
 
-export function SincronizacaoPage({ isOnline }: SincronizacaoPageProps) {
+export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPageProps) {
   const qc = useQueryClient();
   const [offlineOrders, setOfflineOrders] = useState<LocalOrder[]>([]);
   const [syncingUuid, setSyncingUuid] = useState<string | null>(null);
@@ -197,7 +198,13 @@ export function SincronizacaoPage({ isOnline }: SincronizacaoPageProps) {
                     <p className="text-[11px] text-[var(--text-muted)]">
                       {new Date(order.updatedAtUtc).toLocaleString('pt-BR')}
                     </p>
-                    <div className="mt-2 flex justify-end gap-2">
+                    <div className="mt-2 flex flex-wrap justify-end gap-2">
+                      {onEditOrder && (order.status === 'rejeitado' || order.status === 'rascunho') && (
+                        <Button size="sm" variant="primary" onClick={() => onEditOrder(order)}>
+                          <FileEdit className="h-3.5 w-3.5" />
+                          Corrigir Pedido
+                        </Button>
+                      )}
                       {order.offlineOnly ? (
                         <Button
                           size="sm"

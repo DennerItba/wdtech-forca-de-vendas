@@ -315,6 +315,118 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         return list;
     }
 
+    public async Task<IReadOnlyList<CategoriaProdutoDto>> GetSubgruposAsync(long idEmp, long? idGrupoPai, CancellationToken ct)
+    {
+        var (conn, tx) = await OpenReadOnlyAsync(ct);
+        await using var _c = conn;
+        await using var _t = tx;
+
+        const string sql = """
+            SELECT d.id_dpto, COALESCE(NULLIF(TRIM(d.descricao), ''), 'OUTROS') AS nome, COUNT(DISTINCT pr.id_prod) AS total
+              FROM public.eq_prod pr
+              INNER JOIN public.eq_prod_com pc ON pc.id_prod = pr.id_prod AND pc.id_emp = @idEmp
+              INNER JOIN public.eq_dpto d ON (d.id_dpto = pr.id_dpto_g OR d.id_dpto = pr.id_dpto_sg)
+             WHERE pc.vr_venda_atual > 0
+               AND COALESCE(pc.id_tipo_situacao, 4) = 4
+               AND (@idPai IS NULL OR d.id_dpto_p = @idPai OR pr.id_dpto_d = @idPai)
+             GROUP BY d.id_dpto, d.descricao
+             ORDER BY nome ASC
+             LIMIT 60;
+            """;
+
+        var list = new List<CategoriaProdutoDto>();
+        await using (var cmd = new NpgsqlCommand(sql, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@idEmp", idEmp);
+            AddNullableBigInt(cmd, "@idPai", idGrupoPai);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                list.Add(new CategoriaProdutoDto(r.GetInt64(0), r.GetString(1), r.GetInt64(2)));
+            }
+        }
+        await tx.CommitAsync(ct);
+        return list;
+    }
+
+    public async Task<IReadOnlyList<string>> GetCidadesClientesAsync(long idEmp, long? idVenFilter, CancellationToken ct)
+    {
+        var (conn, tx) = await OpenReadOnlyAsync(ct);
+        await using var _c = conn;
+        await using var _t = tx;
+
+        const string sql = """
+            SELECT DISTINCT
+                CASE
+                    WHEN m.municipio IS NOT NULL AND u.uf IS NOT NULL THEN TRIM(m.municipio) || ' - ' || TRIM(u.uf)
+                    ELSE TRIM(m.municipio)
+                END AS cidade
+              FROM public.fn_pes p
+              INNER JOIN public.fn_pes_end pe ON pe.id_pes = p.id_pes
+              INNER JOIN public.tb_municipio m ON m.id_municipio = pe.id_n_municipio
+              LEFT JOIN public.tb_uf u ON u.id_uf = m.id_uf
+              LEFT JOIN public.fn_pes_fin f ON f.id_pes = p.id_pes AND f.id_emp = @idEmp
+             WHERE EXISTS (SELECT 1 FROM public.fn_pes_tipo pt WHERE pt.id_pes = p.id_pes AND pt.tipo = 'CLI')
+               AND (@idVen IS NULL OR f.id_pes_ven = @idVen)
+               AND NULLIF(TRIM(m.municipio), '') IS NOT NULL
+             ORDER BY 1 ASC
+             LIMIT 200;
+            """;
+
+        var list = new List<string>();
+        await using (var cmd = new NpgsqlCommand(sql, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@idEmp", idEmp);
+            AddNullableBigInt(cmd, "@idVen", idVenFilter);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                if (!r.IsDBNull(0)) list.Add(r.GetString(0));
+            }
+        }
+        await tx.CommitAsync(ct);
+        return list;
+    }
+
+    public async Task<NereusCompanyCommercialRules> GetCompanyCommercialRulesAsync(long idEmp, CancellationToken ct)
+    {
+        try
+        {
+            var (conn, tx) = await OpenReadOnlyAsync(ct);
+            await using var _c = conn;
+            await using var _t = tx;
+
+            const string sql = """
+                SELECT pdv_vnd_prod_negativo_pedido, pdv_vnd_prod_negativo
+                  FROM public.cg_emp_par
+                 WHERE id_emp = @idEmp
+                 LIMIT 1;
+                """;
+            string? rawPed = null, rawPdv = null;
+            bool found = false;
+            await using (var cmd = new NpgsqlCommand(sql, conn, tx))
+            {
+                cmd.Parameters.AddWithValue("@idEmp", idEmp);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                if (await r.ReadAsync(ct))
+                {
+                    found = true;
+                    rawPed = r.IsDBNull(0) ? null : r.GetString(0);
+                    rawPdv = r.IsDBNull(1) ? null : r.GetString(1);
+                }
+            }
+            await tx.CommitAsync(ct);
+            var policy = found
+                ? NereusCommercialRulesEngine.ParseNegativeStockPolicy(rawPed, rawPdv)
+                : NegativeStockPolicy.UnknownDefaultBlock;
+            return new NereusCompanyCommercialRules(idEmp, rawPed, rawPdv, policy, found);
+        }
+        catch
+        {
+            return new NereusCompanyCommercialRules(idEmp, null, null, NegativeStockPolicy.UnknownDefaultBlock, false);
+        }
+    }
+
     public async Task<DashboardDto> GetDashboardAsync(
         long idEmp,
         long? idVenFilter,
@@ -471,7 +583,9 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         bool onlyCarteira,
         int page,
         int pageSize,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? cidade = null,
+        string? sort = null)
     {
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
@@ -480,6 +594,16 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         var qLike = q is null ? null : $"%{q}%";
         var qDigits = q is null ? null : new string(q.Where(char.IsDigit).ToArray());
         var qDigitsLike = string.IsNullOrEmpty(qDigits) ? null : $"%{qDigits}%";
+        var cidadeFilter = string.IsNullOrWhiteSpace(cidade) ? null : cidade.Trim();
+        var cidadeLike = cidadeFilter is null ? null : $"%{cidadeFilter}%";
+
+        var orderBySql = (sort ?? "nome_asc").ToLowerInvariant() switch
+        {
+            "nome_desc" => "ORDER BY p.razao DESC, p.id_pes DESC",
+            "cod_asc" => "ORDER BY p.id_pes ASC",
+            "cod_desc" => "ORDER BY p.id_pes DESC",
+            _ => "ORDER BY CASE WHEN @idVen IS NOT NULL AND f.id_pes_ven = @idVen THEN 0 ELSE 1 END, p.razao ASC, p.id_pes ASC"
+        };
 
         var (conn, tx) = await OpenReadOnlyAsync(ct);
         await using var _c = conn;
@@ -504,6 +628,15 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     ))
                   )
               AND (NOT @onlyCarteira OR (@idVen IS NOT NULL AND f.id_pes_ven = @idVen))
+              AND (
+                    @cidadeLike IS NULL
+                    OR (
+                        CASE
+                            WHEN e.cidade IS NOT NULL AND e.uf IS NOT NULL THEN TRIM(e.cidade) || ' - ' || TRIM(e.uf)
+                            ELSE COALESCE(TRIM(e.cidade), '')
+                        END
+                    ) ILIKE @cidadeLike
+                  )
             """;
 
         var countSql = $"""
@@ -514,6 +647,14 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                    WHERE id_pes = p.id_pes AND id_emp = @idEmp
                    LIMIT 1
               ) f ON TRUE
+              LEFT JOIN LATERAL (
+                  SELECT m.municipio AS cidade, u.uf AS uf
+                    FROM public.fn_pes_end pe
+                    LEFT JOIN public.tb_municipio m ON m.id_municipio = pe.id_n_municipio
+                    LEFT JOIN public.tb_uf u ON u.id_uf = m.id_uf
+                   WHERE pe.id_pes = p.id_pes
+                   LIMIT 1
+              ) e ON TRUE
             {whereClause};
             """;
 
@@ -526,6 +667,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             AddNullableText(countCmd, "@qDigitsLike", qDigitsLike);
             countCmd.Parameters.AddWithValue("@onlyCarteira", onlyCarteira);
             AddNullableBigInt(countCmd, "@idVen", idVenFilter);
+            AddNullableText(countCmd, "@cidadeLike", cidadeLike);
             total = Convert.ToInt64(await countCmd.ExecuteScalarAsync(ct));
         }
 
@@ -555,8 +697,8 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 TRIM(BOTH ' ' FROM COALESCE(e.e_endereco, '') || ' ' || COALESCE(e.e_nro_endereco, '')),
                 p.obs_v,
                 CASE
-                    WHEN e.cidade IS NOT NULL AND e.uf IS NOT NULL THEN e.cidade || ' - ' || e.uf
-                    ELSE e.cidade
+                    WHEN e.cidade IS NOT NULL AND e.uf IS NOT NULL THEN TRIM(e.cidade) || ' - ' || TRIM(e.uf)
+                    ELSE TRIM(e.cidade)
                 END,
                 uc.ultima_compra
             FROM public.fn_pes p
@@ -584,7 +726,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                    AND COALESCE(vp.cnc, 'NAO') = 'NAO'
             ) uc ON TRUE
             {whereClause}
-            ORDER BY CASE WHEN @idVen IS NOT NULL AND f.id_pes_ven = @idVen THEN 0 ELSE 1 END, p.razao
+            {orderBySql}
             LIMIT @limit OFFSET @offset;
             """;
 
@@ -597,6 +739,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             AddNullableText(cmd, "@qDigitsLike", qDigitsLike);
             cmd.Parameters.AddWithValue("@onlyCarteira", onlyCarteira);
             AddNullableBigInt(cmd, "@idVen", idVenFilter);
+            AddNullableText(cmd, "@cidadeLike", cidadeLike);
             cmd.Parameters.AddWithValue("@limit", pageSize);
             cmd.Parameters.AddWithValue("@offset", offset);
 
@@ -942,7 +1085,9 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         int page,
         int pageSize,
         CancellationToken ct,
-        long? idCategoria = null)
+        long? idCategoria = null,
+        long? idSubgrupo = null,
+        string? sort = null)
     {
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
@@ -950,6 +1095,15 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         var q = string.IsNullOrWhiteSpace(query) ? null : query.Trim();
         var qLike = q is null ? null : $"%{q}%";
         var eanClean = string.IsNullOrWhiteSpace(ean) ? null : ean.Trim();
+
+        var orderBySql = (sort ?? "desc_asc").ToLowerInvariant() switch
+        {
+            "desc_desc" => "ORDER BY pr.descricao DESC, pr.id_prod DESC",
+            "cod_asc" => "ORDER BY pr.id_prod ASC",
+            "cod_desc" => "ORDER BY pr.id_prod DESC",
+            "ean_asc" => "ORDER BY COALESCE(NULLIF(TRIM(ean.ean13), ''), 'ZZZZZZZZZZZZZZ') ASC, pr.descricao ASC",
+            _ => "ORDER BY pr.descricao ASC, pr.id_prod ASC"
+        };
 
         var (conn, tx) = await OpenReadOnlyAsync(ct);
         await using var _c = conn;
@@ -1001,6 +1155,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                  LIMIT 1
             ) promo ON TRUE
             WHERE pc.vr_venda_atual > 0
+              AND COALESCE(pc.id_tipo_situacao, 4) = 4
               AND (
                     @ean IS NULL
                     OR EXISTS (SELECT 1 FROM public.eq_prod_ean e2 WHERE e2.id_prod = pr.id_prod AND e2.ean13 = @ean)
@@ -1016,7 +1171,8 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                   )
               AND (NOT @onlyPromocao OR promo.promo_preco IS NOT NULL)
               AND (NOT @onlyEmEstoque OR COALESCE(est.estoque_total, 0) > 0)
-              AND (@idCategoria IS NULL OR pr.id_dpto_d = @idCategoria)
+              AND (@idCategoria IS NULL OR pr.id_dpto_d = @idCategoria OR pr.id_dpto_g = @idCategoria)
+              AND (@idSubgrupo IS NULL OR pr.id_dpto_g = @idSubgrupo OR pr.id_dpto_sg = @idSubgrupo)
             """;
 
         var countSql = $"SELECT COUNT(*) {baseJoins};";
@@ -1030,6 +1186,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             countCmd.Parameters.AddWithValue("@onlyPromocao", onlyPromocao);
             countCmd.Parameters.AddWithValue("@onlyEmEstoque", onlyEmEstoque);
             AddNullableBigInt(countCmd, "@idCategoria", idCategoria);
+            AddNullableBigInt(countCmd, "@idSubgrupo", idSubgrupo);
             total = Convert.ToInt64(await countCmd.ExecuteScalarAsync(ct));
         }
 
@@ -1054,7 +1211,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 COALESCE(pc.per_desc_maximo, 0),
                 dpto.descricao
             {baseJoins}
-            ORDER BY pr.descricao
+            {orderBySql}
             LIMIT @limit OFFSET @offset;
             """;
 
@@ -1068,6 +1225,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             cmd.Parameters.AddWithValue("@onlyPromocao", onlyPromocao);
             cmd.Parameters.AddWithValue("@onlyEmEstoque", onlyEmEstoque);
             AddNullableBigInt(cmd, "@idCategoria", idCategoria);
+            AddNullableBigInt(cmd, "@idSubgrupo", idSubgrupo);
             cmd.Parameters.AddWithValue("@limit", pageSize);
             cmd.Parameters.AddWithValue("@offset", offset);
 
@@ -1220,11 +1378,45 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 }
             }
 
+            // Carrega parâmetros comerciais nativos da empresa no Nereus (cg_emp_par)
+            const string rulesSql = """
+                SELECT pdv_vnd_prod_negativo_pedido, pdv_vnd_prod_negativo
+                  FROM public.cg_emp_par
+                 WHERE id_emp = @idEmp
+                 LIMIT 1;
+                """;
+            NereusCompanyCommercialRules companyRules;
+            await using (var rulesCmd = new NpgsqlCommand(rulesSql, conn, tx))
+            {
+                rulesCmd.Parameters.AddWithValue("@idEmp", idEmp);
+                await using var rr = await rulesCmd.ExecuteReaderAsync(ct);
+                if (await rr.ReadAsync(ct))
+                {
+                    var rawPed = rr.IsDBNull(0) ? null : rr.GetString(0);
+                    var rawPdv = rr.IsDBNull(1) ? null : rr.GetString(1);
+                    var pol = NereusCommercialRulesEngine.ParseNegativeStockPolicy(rawPed, rawPdv);
+                    companyRules = new NereusCompanyCommercialRules(idEmp, rawPed, rawPdv, pol, true);
+                }
+                else
+                {
+                    companyRules = new NereusCompanyCommercialRules(idEmp, null, null, NegativeStockPolicy.UnknownDefaultBlock, false);
+                }
+            }
+
             const string prodSql = """
                 SELECT pc.vr_venda_atual,
                        COALESCE(pc.per_desc_maximo, 0),
-                       COALESCE((SELECT SUM(q.qtde) FROM public.eq_prod_qtde q WHERE q.id_prod = pc.id_prod AND q.id_emp = pc.id_emp), 0)
+                       COALESCE((SELECT SUM(q.qtde)
+                                   FROM public.eq_prod_qtde q
+                                   LEFT JOIN public.tb_tipo_estoque te ON te.id_tipo_estoque = q.id_tipo_estoque
+                                  WHERE q.id_prod = pc.id_prod
+                                    AND q.id_emp = pc.id_emp
+                                    AND COALESCE(te.ativo, 'SIM') = 'SIM'), 0),
+                       COALESCE(pc.id_tipo_situacao, 4) = 4 AS prod_ativo,
+                       COALESCE(u.fracionaria, 0) > 0 AS permite_fracionado
                   FROM public.eq_prod_com pc
+                  INNER JOIN public.eq_prod pr ON pr.id_prod = pc.id_prod
+                  LEFT JOIN public.tb_unid u ON u.id_unid = pr.id_unid_v
                  WHERE pc.id_prod = @idProd AND pc.id_emp = @idEmp
                  LIMIT 1;
                 """;
@@ -1247,25 +1439,44 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
 
                 if (!await r.ReadAsync(ct))
                 {
-                    issues.Add(new OrderValidationIssueDto("ERROR", "PRODUCT_NOT_FOUND", $"Produto #{item.IdProd} não comercializado nesta empresa.", item.IdProd));
+                    issues.Add(new OrderValidationIssueDto("ERROR", "PRODUCT_NOT_FOUND", $"Produto {item.Descricao} (#{item.IdProd}) não está disponível para venda nesta empresa.", item.IdProd));
                 }
                 else
                 {
                     var precoAtual = r.GetDecimal(0);
                     maxDesc = r.GetDecimal(1);
                     var estoque = r.GetDecimal(2);
+                    var prodAtivo = !r.IsDBNull(3) && r.GetBoolean(3);
+                    var permiteFracionado = !r.IsDBNull(4) && r.GetBoolean(4);
+
+                    if (!prodAtivo)
+                    {
+                        issues.Add(new OrderValidationIssueDto("ERROR", "PRODUCT_INACTIVE",
+                            $"O produto {item.Descricao} está inativo para venda no Nereus.", item.IdProd));
+                    }
+
+                    if (!permiteFracionado && item.Quantidade % 1m != 0m)
+                    {
+                        issues.Add(new OrderValidationIssueDto("ERROR", "FRACTIONAL_QTY_NOT_ALLOWED",
+                            $"O produto {item.Descricao} não aceita quantidade fracionada ({item.Quantidade:N2}). Informe quantidade inteira.", item.IdProd));
+                    }
 
                     if (!item.UsaAtacado && Math.Abs(precoAtual - item.PrecoUnitario) > 0.01m)
                     {
                         issues.Add(new OrderValidationIssueDto("WARNING", "PRICE_UPDATED",
-                            $"Preço de {item.Descricao} atualizado no ERP (de R$ {item.PrecoUnitario:N2} para R$ {precoAtual:N2}).", item.IdProd));
+                            $"Preço de {item.Descricao} atualizado conforme tabela do Nereus (de R$ {item.PrecoUnitario:N2} para R$ {precoAtual:N2}).", item.IdProd));
                         precoEfetivo = precoAtual;
                     }
 
                     if (estoque < item.Quantidade)
                     {
-                        issues.Add(new OrderValidationIssueDto("ERROR", "INSUFFICIENT_STOCK",
-                            $"Estoque insuficiente para {item.Descricao}: disponível {estoque:N2}, solicitado {item.Quantidade:N2}.", item.IdProd));
+                        var hasMgrApproval = verifiedApproval is not null
+                            && string.Equals(verifiedApproval.OperationUuid, req.OperationUuid.Trim(), StringComparison.OrdinalIgnoreCase);
+                        var stockEval = NereusCommercialRulesEngine.EvaluateStockShortage(
+                            companyRules, item.IdProd, item.Descricao, estoque, item.Quantidade, hasMgrApproval);
+                        issues.Add(stockEval.Issue);
+                        if (stockEval.RequiresManagerApproval)
+                            requiresManager = true;
                     }
 
                     if (item.DescontoPct > maxDesc)

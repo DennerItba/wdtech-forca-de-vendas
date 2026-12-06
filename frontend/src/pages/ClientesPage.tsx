@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
+  ArrowUpDown,
   Calendar,
   CheckCircle2,
   CreditCard,
@@ -28,6 +29,8 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
   const [search, setSearch] = useState('');
   const [debounced, setDebounced] = useState('');
   const [onlyCarteira, setOnlyCarteira] = useState(false);
+  const [cidade, setCidade] = useState('');
+  const [sort, setSort] = useState<'nome_asc' | 'nome_desc' | 'cod_asc' | 'cod_desc'>('nome_asc');
   const [page, setPage] = useState(1);
   const [historyClient, setHistoryClient] = useState<Cliente | null>(null);
   const [offlineClients, setOfflineClients] = useState<Cliente[]>([]);
@@ -40,11 +43,24 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
     return () => clearTimeout(t);
   }, [search]);
 
+  const cidadesQuery = useQuery({
+    queryKey: ['clientes-cidades'],
+    queryFn: api.getCidadesClientes,
+    staleTime: 5 * 60_000,
+  });
+
   const { data, isLoading, isError } = useQuery({
-    queryKey: ['clientes', debounced, onlyCarteira, page],
+    queryKey: ['clientes', debounced, onlyCarteira, cidade, sort, page],
     queryFn: async () => {
-      const res = await api.searchClientes({ q: debounced, onlyCarteira, page, pageSize: 20 });
-      if (page === 1 && !debounced) {
+      const res = await api.searchClientes({
+        q: debounced,
+        onlyCarteira,
+        cidade: cidade || undefined,
+        sort,
+        page,
+        pageSize: 20,
+      });
+      if (page === 1 && !debounced && !cidade && sort === 'nome_asc') {
         cacheCatalogSnapshot('clientes', res.items).catch(() => {});
       }
       return res;
@@ -57,31 +73,60 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
     }
   }, [isError]);
 
+  const sortedOffline = useMemo(() => {
+    const qLower = debounced.trim().toLowerCase();
+    const filtered = offlineClients.filter((c) => {
+      if (cidade && !(c.cidade || '').toLowerCase().includes(cidade.toLowerCase())) return false;
+      if (qLower) {
+        const hit =
+          c.razao.toLowerCase().includes(qLower) ||
+          (c.fantasia || '').toLowerCase().includes(qLower) ||
+          String(c.idCli) === qLower ||
+          (c.cpf || '').includes(qLower) ||
+          (c.cnpj || '').includes(qLower);
+        if (!hit) return false;
+      }
+      return true;
+    });
+    return [...filtered].sort((a, b) => {
+      switch (sort) {
+        case 'nome_desc':
+          return b.razao.localeCompare(a.razao, 'pt-BR');
+        case 'cod_asc':
+          return a.idCli - b.idCli;
+        case 'cod_desc':
+          return b.idCli - a.idCli;
+        default:
+          return a.razao.localeCompare(b.razao, 'pt-BR');
+      }
+    });
+  }, [offlineClients, debounced, cidade, sort]);
+
   const historyQuery = useQuery({
     queryKey: ['cliente-historico', historyClient?.idCli],
     queryFn: () => api.getClienteHistorico(historyClient!.idCli),
     enabled: !!historyClient,
   });
 
-  const items = isError ? offlineClients : data?.items ?? [];
+  const items = isError ? sortedOffline : data?.items ?? [];
 
   return (
     <div className="space-y-4 animate-fade-in">
-      <Card className="p-4">
+      <Card className="p-4 space-y-3">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
             <Input
-              placeholder="Buscar cliente por nome, razão social, CPF/CNPJ ou código..."
+              placeholder="Buscar cliente por código, razão social, nome fantasia ou CPF/CNPJ..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="pl-9 h-11"
+              className="pl-9 h-10"
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button
               variant={onlyCarteira ? 'primary' : 'secondary'}
-              size="md"
+              size="sm"
               onClick={() => {
                 setOnlyCarteira((v) => !v);
                 setPage(1);
@@ -93,6 +138,44 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
             {data && (
               <Badge tone="blue">{data.totalCount.toLocaleString('pt-BR')} clientes (CLI)</Badge>
             )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="flex items-center gap-1.5">
+            <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-[#00C8FF]" />
+            <select
+              value={sort}
+              onChange={(e) => {
+                setSort(e.target.value as 'nome_asc' | 'nome_desc' | 'cod_asc' | 'cod_desc');
+                setPage(1);
+              }}
+              className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
+            >
+              <option value="nome_asc">Nome A–Z (Carteira primeiro)</option>
+              <option value="nome_desc">Nome Z–A</option>
+              <option value="cod_asc">Código Crescente</option>
+              <option value="cod_desc">Código Decrescente</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <MapPin className="h-3.5 w-3.5 shrink-0 text-[#00C8FF]" />
+            <select
+              value={cidade}
+              onChange={(e) => {
+                setCidade(e.target.value);
+                setPage(1);
+              }}
+              className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
+            >
+              <option value="">Todas as Cidades</option>
+              {(cidadesQuery.data ?? []).map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
       </Card>

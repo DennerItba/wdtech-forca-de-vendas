@@ -140,11 +140,11 @@ public sealed class PedidosController(
         {
             var errorDetails = reval.Issues
                 .Where(i => i.Severity == "ERROR")
-                .Select(i => $"[{i.Code}] {i.Message}")
+                .Select(i => i.Message)
                 .ToList();
             var detailedMsg = errorDetails.Count > 0
-                ? $"Revalidação comercial bloqueou o envio: {string.Join(" | ", errorDetails)}"
-                : "Revalidação comercial bloqueou o envio do pedido.";
+                ? string.Join(" ", errorDetails)
+                : "Pedido pendente de ajuste comercial antes da sincronização.";
             localDb.UpdateOrderIntegrationState(order.OperationUuid, "rejeitado", null, detailedMsg, false, reval);
             localDb.LogSyncError(order.OperationUuid, "COMMERCIAL_REVALIDATION_FAILED", detailedMsg);
             var rejected = localDb.GetLocalOrder(order.OperationUuid, idEmp, isPriv, idVen)!;

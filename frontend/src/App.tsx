@@ -220,6 +220,28 @@ export default function App() {
     setTab('novo-pedido');
   };
 
+  const handleEditOrder = (order: LocalOrder) => {
+    updateCart(() => ({
+      operationUuid: order.operationUuid,
+      cliente: {
+        idCli: order.idCli,
+        razao: order.clienteNome,
+        limiteCreditoConvenio: 0,
+        limiteCreditoCheque: 0,
+        crediarioLiberado: false,
+        bloqueado: false,
+      },
+      tipo: order.tipo === 'ORCAMENTO' ? 'ORCAMENTO' : 'PEDIDO',
+      idPgto: order.idPgto ?? null,
+      pgtoDescricao: order.pgtoDescricao ?? '',
+      parcelas: order.parcelas || 1,
+      observacoes: order.observacoes ?? '',
+      itens: order.itens,
+    }));
+    showToast(`Pedido ${order.operationUuid.slice(0, 8)} carregado para correção mantendo UUID e itens.`);
+    setTab('novo-pedido');
+  };
+
   const handleSubmitOrder = async (asDraft: boolean) => {
     if (!user || !cart.cliente || cart.itens.length === 0) return;
     setSubmitting(true);
@@ -579,9 +601,9 @@ export default function App() {
             />
           )}
 
-          {tab === 'meus-pedidos' && <MeusPedidosPage isOnline={isOnline} />}
+          {tab === 'meus-pedidos' && <MeusPedidosPage isOnline={isOnline} onEditOrder={handleEditOrder} />}
 
-          {tab === 'sincronizacao' && <SincronizacaoPage isOnline={isOnline} />}
+          {tab === 'sincronizacao' && <SincronizacaoPage isOnline={isOnline} onEditOrder={handleEditOrder} />}
 
           {tab === 'metas' && <MetasPage />}
 

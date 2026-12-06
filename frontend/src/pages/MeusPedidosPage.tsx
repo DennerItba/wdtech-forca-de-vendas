@@ -16,13 +16,14 @@ import { Badge, Button, Card } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { formatBRL } from '@/lib/utils';
 import { SincronizacaoPage } from '@/pages/SincronizacaoPage';
-import type { ErpPedidoResumo } from '@/types/api';
+import type { ErpPedidoResumo, LocalOrder } from '@/types/api';
 
 interface MeusPedidosPageProps {
   isOnline: boolean;
+  onEditOrder?: (order: LocalOrder) => void;
 }
 
-export function MeusPedidosPage({ isOnline }: MeusPedidosPageProps) {
+export function MeusPedidosPage({ isOnline, onEditOrder }: MeusPedidosPageProps) {
   const [view, setView] = useState<'erp' | 'local'>('erp');
   const [page, setPage] = useState(1);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -71,7 +72,7 @@ export function MeusPedidosPage({ isOnline }: MeusPedidosPageProps) {
       </Card>
 
       {view === 'local' ? (
-        <SincronizacaoPage isOnline={isOnline} />
+        <SincronizacaoPage isOnline={isOnline} onEditOrder={onEditOrder} />
       ) : !isOnline ? (
         <Card className="p-8 text-center text-xs text-[var(--text-muted)]">
           Sem conexão com o servidor local para consultar pedidos no Nereus. Alterne para <strong>Fila Local / Pendentes</strong> para ver seus pedidos offline.

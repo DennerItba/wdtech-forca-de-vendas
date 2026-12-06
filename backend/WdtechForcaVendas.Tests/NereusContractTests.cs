@@ -101,6 +101,65 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
     }
 
     [Fact]
+    public void CommercialRulesEngine_AllowsNegativeStock_WhenNereusParamIsSim()
+    {
+        var policy = NereusCommercialRulesEngine.ParseNegativeStockPolicy("SIM", "SIM");
+        Assert.Equal(NegativeStockPolicy.Allow, policy);
+
+        var rules = new NereusCompanyCommercialRules(1, "SIM", "SIM", policy, true);
+        var eval = NereusCommercialRulesEngine.EvaluateStockShortage(rules, 10, "BOLHA CRISTAL", 5m, 11m, false);
+
+        Assert.False(eval.BlocksOrder);
+        Assert.False(eval.RequiresManagerApproval);
+        Assert.Equal("WARNING", eval.Issue.Severity);
+    }
+
+    [Fact]
+    public void CommercialRulesEngine_BlocksNegativeStock_WhenNereusParamIsNao()
+    {
+        var policy = NereusCommercialRulesEngine.ParseNegativeStockPolicy("NAO", "NAO");
+        Assert.Equal(NegativeStockPolicy.Block, policy);
+
+        var rules = new NereusCompanyCommercialRules(1, "NAO", "NAO", policy, true);
+        var eval = NereusCommercialRulesEngine.EvaluateStockShortage(rules, 10, "BOLHA CRISTAL", 5m, 11m, false);
+
+        Assert.True(eval.BlocksOrder);
+        Assert.Equal("ERROR", eval.Issue.Severity);
+    }
+
+    [Fact]
+    public void CommercialRulesEngine_RequiresManagerApproval_WhenNereusParamIsSenha()
+    {
+        var policy = NereusCommercialRulesEngine.ParseNegativeStockPolicy("SENHA", "NAO");
+        Assert.Equal(NegativeStockPolicy.RequireManagerApproval, policy);
+
+        var rules = new NereusCompanyCommercialRules(1, "SENHA", "NAO", policy, true);
+        var denied = NereusCommercialRulesEngine.EvaluateStockShortage(rules, 10, "BOLHA CRISTAL", 5m, 11m, hasValidManagerApproval: false);
+        Assert.True(denied.BlocksOrder);
+        Assert.True(denied.RequiresManagerApproval);
+        Assert.Equal("ERROR", denied.Issue.Severity);
+
+        var approved = NereusCommercialRulesEngine.EvaluateStockShortage(rules, 10, "BOLHA CRISTAL", 5m, 11m, hasValidManagerApproval: true);
+        Assert.False(approved.BlocksOrder);
+        Assert.True(approved.RequiresManagerApproval);
+        Assert.Equal("WARNING", approved.Issue.Severity);
+    }
+
+    [Fact]
+    public void CommercialRulesEngine_BlocksPreventively_WhenConfigUnavailable()
+    {
+        var policy = NereusCommercialRulesEngine.ParseNegativeStockPolicy(null, null);
+        Assert.Equal(NegativeStockPolicy.UnknownDefaultBlock, policy);
+
+        var rules = new NereusCompanyCommercialRules(1, null, null, policy, false);
+        var eval = NereusCommercialRulesEngine.EvaluateStockShortage(rules, 10, "BOLHA CRISTAL", 5m, 11m, false);
+
+        Assert.True(eval.BlocksOrder);
+        Assert.Equal("ERROR", eval.Issue.Severity);
+        Assert.Equal("INSUFFICIENT_STOCK_POLICY_UNAVAILABLE", eval.Issue.Code);
+    }
+
+    [Fact]
     public async Task Adapter_BlocksImmediately_WhenErpWriteDisabled_WithoutCallingHttp()
     {
         var handler = new StubHttpHandler((_, _) => throw new InvalidOperationException("Não deveria chamar HTTP!"));

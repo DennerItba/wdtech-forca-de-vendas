@@ -557,7 +557,7 @@ public sealed class LocalOperationalDb
                     existingStatus = Convert.ToString(obj);
             }
 
-            if (existingStatus is not null && !req.SalvarComoRascunho && existingStatus != "rascunho")
+            if (existingStatus is not null && !req.SalvarComoRascunho && existingStatus != "rascunho" && existingStatus != "rejeitado")
             {
                 using var commitDup = conn.CreateCommand();
                 commitDup.CommandText = "COMMIT;";
@@ -577,10 +577,11 @@ public sealed class LocalOperationalDb
 
             var itemsJson = JsonSerializer.Serialize(req.Itens, JsonOpts);
             var revalJson = JsonSerializer.Serialize(revalidation, JsonOpts);
+            var errSummary = string.Join(" ", revalidation.Issues.Where(i => i.Severity == "ERROR").Select(i => i.Message));
             var erpMsg = status == "pendente"
-                ? "Pedido validado localmente e enfileirado. Escrita no ERP Nereus bloqueada até homologação (ERP_WRITE_ENABLED=false)."
+                ? "Pedido validado conforme regras do Nereus e enfileirado para sincronização."
                 : status == "rejeitado"
-                    ? "Rejeitado na revalidação comercial local."
+                    ? (string.IsNullOrWhiteSpace(errSummary) ? "Pedido pendente de ajuste comercial." : errSummary)
                     : "Rascunho salvo localmente.";
 
             using var cmd = conn.CreateCommand();
@@ -743,7 +744,7 @@ public sealed class LocalOperationalDb
              WHERE operation_uuid = $uuid
                AND sync_in_flight_at_utc IS NULL
                AND erp_integrado = 0
-               AND status IN ('pendente', 'rascunho');
+               AND status IN ('pendente', 'rascunho', 'rejeitado');
             """;
         cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
         cmd.Parameters.AddWithValue("$uuid", operationUuid.Trim());

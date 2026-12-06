@@ -36,6 +36,22 @@ public sealed class CatalogoController(AnsgReadOnlyRepository ansgRepo, LocalOpe
         return Ok(await ansgRepo.GetCategoriasAsync(idEmp, ct));
     }
 
+    [HttpGet("subgrupos")]
+    public async Task<ActionResult<IReadOnlyList<CategoriaProdutoDto>>> GetSubgrupos(
+        [FromQuery] long? idPai = null,
+        CancellationToken ct = default)
+    {
+        var (idEmp, _, _) = GetScope();
+        return Ok(await ansgRepo.GetSubgruposAsync(idEmp, idPai, ct));
+    }
+
+    [HttpGet("clientes/cidades")]
+    public async Task<ActionResult<IReadOnlyList<string>>> GetCidadesClientes(CancellationToken ct)
+    {
+        var (idEmp, idVen, isPriv) = GetScope();
+        return Ok(await ansgRepo.GetCidadesClientesAsync(idEmp, isPriv ? null : idVen, ct));
+    }
+
     [HttpGet("dashboard")]
     public async Task<ActionResult<DashboardDto>> GetDashboard(CancellationToken ct)
     {
@@ -65,6 +81,8 @@ public sealed class CatalogoController(AnsgReadOnlyRepository ansgRepo, LocalOpe
     public async Task<ActionResult<PagedResult<ClienteDto>>> SearchClientes(
         [FromQuery] string? q,
         [FromQuery] bool onlyCarteira = false,
+        [FromQuery] string? cidade = null,
+        [FromQuery] string? sort = null,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 25,
         CancellationToken ct = default)
@@ -73,7 +91,7 @@ public sealed class CatalogoController(AnsgReadOnlyRepository ansgRepo, LocalOpe
         // Segregação obrigatória: Vendedor enxerga EXCLUSIVAMENTE sua própria carteira (id_pes_ven = id_ven)
         var effectiveOnlyCarteira = !isPriv || onlyCarteira;
         var effectiveVenFilter = effectiveOnlyCarteira ? idVen : (long?)null;
-        var result = await ansgRepo.SearchClientesAsync(idEmp, effectiveVenFilter, q, effectiveOnlyCarteira, page, pageSize, ct);
+        var result = await ansgRepo.SearchClientesAsync(idEmp, effectiveVenFilter, q, effectiveOnlyCarteira, page, pageSize, ct, cidade, sort);
         return Ok(result);
     }
 
@@ -109,12 +127,14 @@ public sealed class CatalogoController(AnsgReadOnlyRepository ansgRepo, LocalOpe
         [FromQuery] bool onlyPromocao = false,
         [FromQuery] bool onlyEmEstoque = false,
         [FromQuery] long? idCategoria = null,
+        [FromQuery] long? idSubgrupo = null,
+        [FromQuery] string? sort = null,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 24,
         CancellationToken ct = default)
     {
         var (idEmp, _, _) = GetScope();
-        var result = await ansgRepo.SearchProdutosAsync(idEmp, q, ean, onlyPromocao, onlyEmEstoque, page, pageSize, ct, idCategoria);
+        var result = await ansgRepo.SearchProdutosAsync(idEmp, q, ean, onlyPromocao, onlyEmEstoque, page, pageSize, ct, idCategoria, idSubgrupo, sort);
         return Ok(result);
     }
 

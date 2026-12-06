@@ -175,12 +175,26 @@ export const api = {
 
   getCategorias: () => apiFetch<CategoriaProduto[]>('/api/categorias'),
 
+  getSubgrupos: (idPai?: number) =>
+    apiFetch<CategoriaProduto[]>(idPai ? `/api/subgrupos?idPai=${idPai}` : '/api/subgrupos'),
+
+  getCidadesClientes: () => apiFetch<string[]>('/api/clientes/cidades'),
+
   getDashboard: () => apiFetch<DashboardData>('/api/dashboard'),
 
-  searchClientes: (params: { q?: string; onlyCarteira?: boolean; page?: number; pageSize?: number }) => {
+  searchClientes: (params: {
+    q?: string;
+    onlyCarteira?: boolean;
+    cidade?: string;
+    sort?: string;
+    page?: number;
+    pageSize?: number;
+  }) => {
     const qs = new URLSearchParams();
     if (params.q) qs.set('q', params.q);
     if (params.onlyCarteira) qs.set('onlyCarteira', 'true');
+    if (params.cidade) qs.set('cidade', params.cidade);
+    if (params.sort) qs.set('sort', params.sort);
     qs.set('page', String(params.page ?? 1));
     qs.set('pageSize', String(params.pageSize ?? 25));
     return apiFetch<PagedResult<Cliente>>(`/api/clientes?${qs.toString()}`);
@@ -195,6 +209,8 @@ export const api = {
     onlyPromocao?: boolean;
     onlyEmEstoque?: boolean;
     idCategoria?: number;
+    idSubgrupo?: number;
+    sort?: string;
     page?: number;
     pageSize?: number;
   }) => {
@@ -204,6 +220,8 @@ export const api = {
     if (params.onlyPromocao) qs.set('onlyPromocao', 'true');
     if (params.onlyEmEstoque) qs.set('onlyEmEstoque', 'true');
     if (params.idCategoria) qs.set('idCategoria', String(params.idCategoria));
+    if (params.idSubgrupo) qs.set('idSubgrupo', String(params.idSubgrupo));
+    if (params.sort) qs.set('sort', params.sort);
     qs.set('page', String(params.page ?? 1));
     qs.set('pageSize', String(params.pageSize ?? 24));
     return apiFetch<PagedResult<Produto>>(`/api/produtos?${qs.toString()}`);
