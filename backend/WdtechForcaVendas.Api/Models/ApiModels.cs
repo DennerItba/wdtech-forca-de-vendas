@@ -46,13 +46,30 @@ public sealed record VendedorDto(
     string? Fantasia,
     string? Email);
 
+public sealed record EstacaoNereusDto(
+    long IdPdv,
+    long IdEmp,
+    long Nro,
+    string Tipo,
+    bool Ativo,
+    string NomePc,
+    string? Ip,
+    bool ProcPgtoPed,
+    bool PrevalecePrcEspecial,
+    bool SolicitarVendedorInicioVenda,
+    bool QtdeMultiempresa);
+
 public sealed record ContextoComercialDto(
     long IdEmp,
     string EmpresaFantasia,
     string EmpresaRazao,
     long IdVen,
     string VendedorNome,
-    string Role);
+    string Role,
+    long? IdPdv = null,
+    long? EstacaoNro = null,
+    string? EstacaoNome = null,
+    string? EstacaoTipo = null);
 
 public sealed record CategoriaProdutoDto(
     long IdCategoria,
@@ -271,7 +288,8 @@ public sealed record AdminErpConfigViewDto(
     bool HasPassword,
     long EmpresaId,
     bool ErpWriteEnabled,
-    string NereusIntermediaryBaseUrl);
+    string NereusIntermediaryBaseUrl,
+    long? EstacaoId = null);
 
 public sealed record UpdateErpConfigRequest(
     string Host,
@@ -279,7 +297,8 @@ public sealed record UpdateErpConfigRequest(
     string Database,
     string Username,
     string? Password,
-    long EmpresaId);
+    long EmpresaId,
+    long? EstacaoId = null);
 
 public sealed record DiscountApprovalRecord(
     long Id,

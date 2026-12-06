@@ -36,4 +36,5 @@ public sealed class ErpConnectionConfig
     public string Username { get; set; } = "wdtech_ro";
     public string Password { get; set; } = string.Empty;
     public long EmpresaId { get; set; } = 1;
+    public long? EstacaoId { get; set; }
 }

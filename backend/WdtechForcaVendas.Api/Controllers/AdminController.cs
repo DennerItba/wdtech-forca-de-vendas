@@ -34,17 +34,38 @@ public sealed class AdminController(
             HasPassword: !string.IsNullOrEmpty(cfg.Password),
             cfg.EmpresaId,
             appOptions.ErpWriteEnabled,
-            appOptions.NereusIntermediaryBaseUrl));
+            appOptions.NereusIntermediaryBaseUrl,
+            cfg.EstacaoId));
+    }
+
+    [HttpGet("estacoes")]
+    public async Task<ActionResult<IReadOnlyList<EstacaoNereusDto>>> GetEstacoes(
+        [FromQuery] long? idEmp = null,
+        CancellationToken ct = default)
+    {
+        var targetEmp = idEmp.HasValue && idEmp.Value > 0 ? idEmp.Value : localDb.GetErpConfig().EmpresaId;
+        return Ok(await ansgRepo.GetEstacoesAsync(targetEmp, ct));
     }
 
     [HttpPut("erp-config")]
     [Authorize(Roles = "Admin")]
-    public ActionResult<AdminErpConfigViewDto> SaveConfig([FromBody] UpdateErpConfigRequest req)
+    public async Task<ActionResult<AdminErpConfigViewDto>> SaveConfig(
+        [FromBody] UpdateErpConfigRequest req,
+        CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(req.Host) || req.Port <= 0 || req.Port > 65535
             || string.IsNullOrWhiteSpace(req.Database) || string.IsNullOrWhiteSpace(req.Username))
         {
             return BadRequest(new { message = "Parâmetros de conexão PostgreSQL inválidos." });
+        }
+
+        if (req.EstacaoId.HasValue)
+        {
+            var estacoes = await ansgRepo.GetEstacoesAsync(req.EmpresaId, ct);
+            if (!estacoes.Any(e => e.IdPdv == req.EstacaoId.Value))
+            {
+                return BadRequest(new { message = $"Estação #{req.EstacaoId.Value} não encontrada ou não vinculada à empresa #{req.EmpresaId} em public.tb_pdv." });
+            }
         }
 
         localDb.SaveErpConfig(req);
@@ -55,7 +76,7 @@ public sealed class AdminController(
             0,
             "ERP_CONFIG_UPDATED",
             "admin/erp-config",
-            $"Host={req.Host}, Port={req.Port}, DB={req.Database}, Empresa={req.EmpresaId}");
+            $"Host={req.Host}, Port={req.Port}, DB={req.Database}, Empresa={req.EmpresaId}, EstacaoId={req.EstacaoId?.ToString() ?? "null"}");
 
         return GetConfig();
     }

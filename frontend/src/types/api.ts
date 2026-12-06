@@ -26,6 +26,20 @@ export interface DailySalesPoint {
   quantidade: number;
 }
 
+export interface EstacaoNereus {
+  idPdv: number;
+  idEmp: number;
+  nro: number;
+  tipo: string;
+  ativo: boolean;
+  nomePc: string;
+  ip?: string | null;
+  procPgtoPed: boolean;
+  prevalecePrcEspecial: boolean;
+  solicitarVendedorInicioVenda: boolean;
+  qtdeMultiempresa: boolean;
+}
+
 export interface ContextoComercial {
   idEmp: number;
   empresaFantasia: string;
@@ -33,6 +47,10 @@ export interface ContextoComercial {
   idVen: number;
   vendedorNome: string;
   role: string;
+  idPdv?: number | null;
+  estacaoNro?: number | null;
+  estacaoNome?: string | null;
+  estacaoTipo?: string | null;
 }
 
 export interface CategoriaProduto {
@@ -271,6 +289,7 @@ export interface AdminErpConfigView {
   empresaId: number;
   erpWriteEnabled: boolean;
   nereusIntermediaryBaseUrl: string;
+  estacaoId?: number | null;
 }
 
 export interface ErpDiagnostics {

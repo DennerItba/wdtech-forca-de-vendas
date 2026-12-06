@@ -88,7 +88,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
     public void DataSnapProtocolMapper_BuildsExactProcPedidoEnvelope_WithVndTables()
     {
         var order = BuildSampleOrder("PEDIDO");
-        var invoke = DataSnapProtocolMapper.BuildProcPedidoInvoke(order);
+        var invoke = DataSnapProtocolMapper.BuildProcPedidoInvoke(order, idPdv: 28);
         var json = JsonSerializer.Serialize(invoke);
 
         Assert.Contains("\"_parameters\"", json);
@@ -96,6 +96,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
         Assert.Contains("\"VND_PEDIDO\"", json);
         Assert.Contains("\"VND_PEDIDO_PROD\"", json);
         Assert.Contains("\"VND_PEDIDO_PGTO\"", json);
+        Assert.Contains("\"ID_PDV\":28", json);
         Assert.Contains("\"TIPO\":\"DAV\"", json);
         Assert.Contains($"\"CODIGO_INTEGRACAO\":\"{order.OperationUuid}\"", json);
     }

@@ -275,13 +275,91 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     venNome = val.Trim();
             }
 
+            var configuredEstacaoId = localDb.GetErpConfig().EstacaoId;
+            long? estacaoId = null;
+            long? estacaoNro = null;
+            string? estacaoNome = null;
+            string? estacaoTipo = null;
+
+            if (configuredEstacaoId.HasValue)
+            {
+                const string estSql = """
+                    SELECT id_pdv, nro, COALESCE(NULLIF(TRIM(ecf_nome_pc), ''), 'Estação #' || nro), COALESCE(TRIM(tipo), 'DAV')
+                      FROM public.tb_pdv
+                     WHERE id_pdv = @idPdv AND id_emp = @idEmp
+                     LIMIT 1;
+                    """;
+                await using var cmd = new NpgsqlCommand(estSql, conn, tx);
+                cmd.Parameters.AddWithValue("@idPdv", configuredEstacaoId.Value);
+                cmd.Parameters.AddWithValue("@idEmp", idEmp);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                if (await r.ReadAsync(ct))
+                {
+                    estacaoId = r.GetInt64(0);
+                    estacaoNro = r.IsDBNull(1) ? null : r.GetInt64(1);
+                    estacaoNome = r.IsDBNull(2) ? null : r.GetString(2);
+                    estacaoTipo = r.IsDBNull(3) ? null : r.GetString(3);
+                }
+            }
+
             await tx.CommitAsync(ct);
-            return new ContextoComercialDto(idEmp, empFantasia, empRazao, idVen, venNome, role);
+            return new ContextoComercialDto(idEmp, empFantasia, empRazao, idVen, venNome, role, estacaoId, estacaoNro, estacaoNome, estacaoTipo);
         }
         catch
         {
             return new ContextoComercialDto(idEmp, $"Empresa #{idEmp}", $"Empresa #{idEmp}", idVen, fallbackVendedorNome, role);
         }
+    }
+
+    public async Task<IReadOnlyList<EstacaoNereusDto>> GetEstacoesAsync(long idEmp, CancellationToken ct)
+    {
+        var (conn, tx) = await OpenReadOnlyAsync(ct);
+        await using var _c = conn;
+        await using var _t = tx;
+
+        const string sql = """
+            SELECT
+                id_pdv,
+                id_emp,
+                COALESCE(nro, id_pdv),
+                COALESCE(NULLIF(TRIM(tipo), ''), 'DAV'),
+                COALESCE(ativo, 'NAO') = 'SIM',
+                COALESCE(NULLIF(TRIM(ecf_nome_pc), ''), 'Estação #' || COALESCE(nro, id_pdv)),
+                NULLIF(TRIM(ecf_nro_ip), ''),
+                COALESCE(proc_pgto_ped, 'NAO') = 'SIM',
+                COALESCE(prevalece_prc_especial, 'NAO') = 'SIM',
+                COALESCE(solicitar_vendedor_inicio_venda, 'NAO') = 'SIM',
+                COALESCE(qtde_multiempresa, 'NAO') = 'SIM'
+            FROM public.tb_pdv
+            WHERE id_emp = @idEmp
+            ORDER BY (COALESCE(ativo, 'NAO') = 'SIM') DESC,
+                     CASE WHEN COALESCE(tipo, '') = 'DAV' THEN 0 ELSE 1 END,
+                     COALESCE(nro, id_pdv) ASC;
+            """;
+
+        var list = new List<EstacaoNereusDto>();
+        await using (var cmd = new NpgsqlCommand(sql, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@idEmp", idEmp);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                list.Add(new EstacaoNereusDto(
+                    IdPdv: r.GetInt64(0),
+                    IdEmp: r.GetInt64(1),
+                    Nro: r.GetInt64(2),
+                    Tipo: r.GetString(3),
+                    Ativo: r.GetBoolean(4),
+                    NomePc: r.GetString(5),
+                    Ip: r.IsDBNull(6) ? null : r.GetString(6),
+                    ProcPgtoPed: r.GetBoolean(7),
+                    PrevalecePrcEspecial: r.GetBoolean(8),
+                    SolicitarVendedorInicioVenda: r.GetBoolean(9),
+                    QtdeMultiempresa: r.GetBoolean(10)));
+            }
+        }
+        await tx.CommitAsync(ct);
+        return list;
     }
 
     public async Task<IReadOnlyList<CategoriaProdutoDto>> GetCategoriasAsync(long idEmp, CancellationToken ct)

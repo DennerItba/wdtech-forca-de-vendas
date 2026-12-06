@@ -49,7 +49,8 @@ public sealed class NereusIntegrationAdapter(
 
     public async Task<NereusIntegrationResult> SendOrderAsync(LocalOrderDto order, CancellationToken ct)
     {
-        var dataSnapInvoke = DataSnapProtocolMapper.BuildProcPedidoInvoke(order);
+        var configuredEstacaoId = localDb?.GetErpConfig().EstacaoId;
+        var dataSnapInvoke = DataSnapProtocolMapper.BuildProcPedidoInvoke(order, configuredEstacaoId);
         var payloadJson = JsonSerializer.Serialize(dataSnapInvoke, JsonOpts);
         var sw = Stopwatch.StartNew();
 

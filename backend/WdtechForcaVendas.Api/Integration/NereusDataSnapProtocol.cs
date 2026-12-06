@@ -17,6 +17,7 @@ public sealed record DataSnapProcPedidoPayload(
 
 public sealed record DataSnapVndPedidoHeader(
     [property: JsonPropertyName("ID_EMP")] long IdEmp,
+    [property: JsonPropertyName("ID_PDV")] long? IdPdv,
     [property: JsonPropertyName("ID_CLI")] long IdCli,
     [property: JsonPropertyName("ID_VEN")] long IdVen,
     [property: JsonPropertyName("TIPO")] string Tipo, // DAV | ORC
@@ -30,6 +31,7 @@ public sealed record DataSnapVndPedidoHeader(
 
 public sealed record DataSnapVndPedidoProdItem(
     [property: JsonPropertyName("SEQUENCIA")] int Sequencia,
+    [property: JsonPropertyName("ID_PDV")] long? IdPdv,
     [property: JsonPropertyName("ID_PROD")] long IdProd,
     [property: JsonPropertyName("EAN13")] string? Ean13,
     [property: JsonPropertyName("QTDE")] decimal Qtde,
@@ -40,6 +42,7 @@ public sealed record DataSnapVndPedidoProdItem(
 
 public sealed record DataSnapVndPedidoPgtoItem(
     [property: JsonPropertyName("SEQUENCIA")] int Sequencia,
+    [property: JsonPropertyName("ID_PDV")] long? IdPdv,
     [property: JsonPropertyName("ID_PGTO")] long? IdPgto,
     [property: JsonPropertyName("PARCELAS")] int Parcelas,
     [property: JsonPropertyName("VR_PGTO")] decimal VrPgto,
@@ -87,12 +90,13 @@ public static class DataSnapProtocolMapper
     public const string DefaultSearchXmlPath = "/datasnap/rest/TDynamicServerModuleSession/SearchToXML";
     public const string ProcPedidoMethodName = "ProcPedido";
 
-    public static DataSnapRestInvokeEnvelope BuildProcPedidoInvoke(LocalOrderDto order)
+    public static DataSnapRestInvokeEnvelope BuildProcPedidoInvoke(LocalOrderDto order, long? idPdv = null)
     {
         var canonical = NereusOrderMapper.MapFromLocalOrder(order);
 
         var header = new DataSnapVndPedidoHeader(
             IdEmp: canonical.IdEmp,
+            IdPdv: idPdv,
             IdCli: canonical.IdCli,
             IdVen: canonical.IdVen,
             Tipo: canonical.TipoNereus,
@@ -106,6 +110,7 @@ public static class DataSnapProtocolMapper
 
         var itens = canonical.Itens.Select(i => new DataSnapVndPedidoProdItem(
             Sequencia: i.Sequencia,
+            IdPdv: idPdv,
             IdProd: i.IdProd,
             Ean13: i.Ean13,
             Qtde: i.Qtde,
@@ -116,6 +121,7 @@ public static class DataSnapProtocolMapper
 
         var pgtos = canonical.Pagamentos.Select((p, idx) => new DataSnapVndPedidoPgtoItem(
             Sequencia: idx + 1,
+            IdPdv: idPdv,
             IdPgto: p.IdPgto,
             Parcelas: p.Parcelas,
             VrPgto: p.VrPgto)).ToList();

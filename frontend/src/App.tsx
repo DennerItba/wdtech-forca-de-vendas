@@ -8,6 +8,7 @@ import {
   Home,
   Info,
   LogOut,
+  Monitor,
   Moon,
   Package,
   PlusCircle,
@@ -340,6 +341,9 @@ export default function App() {
   const empresaCod = ctx?.idEmp ?? user.idEmp;
   const vendedorNome = ctx?.vendedorNome ?? user.nome;
   const vendedorCod = ctx?.idVen ?? user.idVen;
+  const estacaoLabel = ctx?.idPdv
+    ? `${ctx.estacaoTipo ?? 'DAV'} #${ctx.estacaoNro ?? ctx.idPdv} (${ctx.estacaoNome ?? ''})`
+    : 'Estação não vinculada';
 
   const commercialMenu: { key: TabKey; label: string; shortLabel: string; icon: typeof Home }[] = [
     { key: 'inicio', label: 'Início', shortLabel: 'Início', icon: Home },
@@ -379,11 +383,20 @@ export default function App() {
                 <p className="text-[10px] text-[#E8EDF5]/65">Cód. Emp #{empresaCod}</p>
               </div>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 border-r border-white/15 pr-2.5">
               <UserIcon className="h-3.5 w-3.5 text-[#7928FF] shrink-0" />
               <div className="leading-tight">
-                <p className="max-w-[150px] truncate font-bold text-[#E8EDF5]">{vendedorNome}</p>
+                <p className="max-w-[140px] truncate font-bold text-[#E8EDF5]">{vendedorNome}</p>
                 <p className="text-[10px] text-[#E8EDF5]/65">Cód. Ven #{vendedorCod}</p>
+              </div>
+            </div>
+            <div className="hidden xl:flex items-center gap-1.5">
+              <Monitor className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+              <div className="leading-tight">
+                <p className="max-w-[160px] truncate font-bold text-[#E8EDF5]">{estacaoLabel}</p>
+                <p className="text-[10px] text-[#E8EDF5]/65">
+                  {ctx?.idPdv ? `ID_PDV #${ctx.idPdv}` : 'Config. ANSG'}
+                </p>
               </div>
             </div>
           </div>

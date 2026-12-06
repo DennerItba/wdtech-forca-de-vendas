@@ -10,6 +10,7 @@ import type {
   ErpDiagnostics,
   ErpPedidoDetalhe,
   ErpPedidoResumo,
+  EstacaoNereus,
   FormaPagamento,
   IntegrationAttempt,
   IntegrationMonitorSummary,
@@ -262,6 +263,9 @@ export const api = {
 
   getAdminConfig: () => apiFetch<AdminErpConfigView>('/api/admin/erp-config'),
 
+  getAdminEstacoes: (idEmp?: number) =>
+    apiFetch<EstacaoNereus[]>(idEmp ? `/api/admin/estacoes?idEmp=${idEmp}` : '/api/admin/estacoes'),
+
   saveAdminConfig: (body: {
     host: string;
     port: number;
@@ -269,6 +273,7 @@ export const api = {
     username: string;
     password?: string;
     empresaId: number;
+    estacaoId?: number | null;
   }) =>
     apiFetch<AdminErpConfigView>('/api/admin/erp-config', {
       method: 'PUT',

@@ -171,7 +171,8 @@ public sealed class LocalOperationalDb
         foreach (var alterSql in new[]
         {
             "ALTER TABLE discount_approvals ADD COLUMN consumed_at_utc TEXT NULL;",
-            "ALTER TABLE local_orders ADD COLUMN sync_in_flight_at_utc TEXT NULL;"
+            "ALTER TABLE local_orders ADD COLUMN sync_in_flight_at_utc TEXT NULL;",
+            "ALTER TABLE erp_config ADD COLUMN estacao_id INTEGER NULL;"
         })
         {
             try
@@ -283,7 +284,7 @@ public sealed class LocalOperationalDb
     {
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT host, port, database_name, username, password_enc, empresa_id FROM erp_config WHERE id = 1;";
+        cmd.CommandText = "SELECT host, port, database_name, username, password_enc, empresa_id, estacao_id FROM erp_config WHERE id = 1;";
         using var reader = cmd.ExecuteReader();
         if (!reader.Read())
             return _initialEnvConfig;
@@ -295,7 +296,8 @@ public sealed class LocalOperationalDb
             Database = reader.GetString(2),
             Username = reader.GetString(3),
             Password = _protector.Decrypt(reader.GetString(4)),
-            EmpresaId = reader.GetInt64(5)
+            EmpresaId = reader.GetInt64(5),
+            EstacaoId = reader.IsDBNull(6) ? null : reader.GetInt64(6)
         };
     }
 
@@ -303,6 +305,7 @@ public sealed class LocalOperationalDb
     {
         var current = GetErpConfig();
         var effectivePassword = string.IsNullOrEmpty(req.Password) ? current.Password : req.Password;
+        var effectiveEstacao = req.EstacaoId ?? current.EstacaoId;
 
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
@@ -314,6 +317,7 @@ public sealed class LocalOperationalDb
                    username = $u,
                    password_enc = $pw,
                    empresa_id = $e,
+                   estacao_id = $est,
                    updated_at_utc = $ts
              WHERE id = 1;
             """;
@@ -323,6 +327,7 @@ public sealed class LocalOperationalDb
         cmd.Parameters.AddWithValue("$u", req.Username.Trim());
         cmd.Parameters.AddWithValue("$pw", _protector.Encrypt(effectivePassword));
         cmd.Parameters.AddWithValue("$e", req.EmpresaId);
+        cmd.Parameters.AddWithValue("$est", (object?)effectiveEstacao ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$ts", DateTime.UtcNow.ToString("O"));
         cmd.ExecuteNonQuery();
     }

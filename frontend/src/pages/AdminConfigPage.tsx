@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   CheckCircle2,
   Database,
+  Monitor,
   Save,
   Shield,
   ShieldAlert,
@@ -14,12 +15,14 @@ import { api } from '@/lib/api';
 import type { ErpDiagnostics } from '@/types/api';
 
 export function AdminConfigPage() {
+  const qc = useQueryClient();
   const [host, setHost] = useState('localhost');
   const [port, setPort] = useState(5432);
   const [database, setDatabase] = useState('ansg');
   const [username, setUsername] = useState('postgres');
   const [password, setPassword] = useState('');
   const [empresaId, setEmpresaId] = useState(1);
+  const [estacaoId, setEstacaoId] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [diag, setDiag] = useState<ErpDiagnostics | null>(null);
@@ -28,6 +31,13 @@ export function AdminConfigPage() {
   const cfgQuery = useQuery({
     queryKey: ['admin-erp-config'],
     queryFn: api.getAdminConfig,
+    retry: false,
+  });
+
+  const estacoesQuery = useQuery({
+    queryKey: ['admin-estacoes', empresaId],
+    queryFn: () => api.getAdminEstacoes(empresaId),
+    enabled: empresaId > 0,
     retry: false,
   });
 
@@ -44,8 +54,11 @@ export function AdminConfigPage() {
       setDatabase(cfgQuery.data.database);
       setUsername(cfgQuery.data.username);
       setEmpresaId(cfgQuery.data.empresaId);
+      setEstacaoId(cfgQuery.data.estacaoId ?? null);
     }
   }, [cfgQuery.data]);
+
+  const selectedEstacao = (estacoesQuery.data ?? []).find((e) => e.idPdv === estacaoId) ?? null;
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -59,14 +72,16 @@ export function AdminConfigPage() {
         username,
         password: password || undefined,
         empresaId,
+        estacaoId,
       });
       setPassword('');
       setMsg({
         tone: 'info',
-        text: 'Configuração do PostgreSQL ANSG salva e criptografada (AES-256-GCM) exclusivamente no servidor local.',
+        text: 'Configuração do PostgreSQL ANSG e estação vinculada salvas com criptografia AES-256-GCM no servidor local.',
       });
       cfgQuery.refetch();
       auditQuery.refetch();
+      qc.invalidateQueries({ queryKey: ['contexto-comercial'] });
     } catch (err) {
       setMsg({
         tone: 'error',
@@ -170,6 +185,43 @@ export function AdminConfigPage() {
                   onChange={(e) => setPassword(e.target.value)}
                 />
               </div>
+            </div>
+
+            {/* Seleção de Estação Nereus (public.tb_pdv) vinculada à Empresa */}
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3 space-y-2">
+              <label className="flex items-center gap-1.5 text-xs font-semibold">
+                <Monitor className="h-3.5 w-3.5 text-[#00C8FF]" />
+                Estação Nereus (public.tb_pdv — Empresa #{empresaId})
+              </label>
+              <select
+                value={estacaoId ?? ''}
+                onChange={(e) => setEstacaoId(Number(e.target.value) || null)}
+                className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
+              >
+                <option value="">Selecione a estação vinculada a esta empresa...</option>
+                {(estacoesQuery.data ?? []).map((est) => (
+                  <option key={est.idPdv} value={est.idPdv}>
+                    #{est.idPdv} • Estação {est.nro} ({est.tipo}) — {est.nomePc}
+                    {est.ip ? ` [${est.ip}]` : ''} {est.ativo ? '• ATIVA' : '• INATIVA'}
+                  </option>
+                ))}
+              </select>
+              {selectedEstacao && (
+                <div className="flex flex-wrap gap-1.5 pt-1 text-[11px]">
+                  <Badge tone={selectedEstacao.ativo ? 'emerald' : 'amber'}>
+                    {selectedEstacao.tipo} #{selectedEstacao.nro} ({selectedEstacao.ativo ? 'Ativa' : 'Inativa'})
+                  </Badge>
+                  <Badge tone="slate">
+                    Proc. Pgto Pedido: {selectedEstacao.procPgtoPed ? 'SIM' : 'NÃO'}
+                  </Badge>
+                  <Badge tone="slate">
+                    Preço Especial: {selectedEstacao.prevalecePrcEspecial ? 'SIM' : 'NÃO'}
+                  </Badge>
+                  <Badge tone="slate">
+                    Multiempresa: {selectedEstacao.qtdeMultiempresa ? 'SIM' : 'NÃO'}
+                  </Badge>
+                </div>
+              )}
             </div>
 
             {cfgQuery.isError && (
