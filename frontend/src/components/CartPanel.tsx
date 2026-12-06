@@ -512,7 +512,11 @@ export function CartPanel({
             disabled={submitting || !cart.cliente || cart.itens.length === 0}
           >
             {cart.tipo === 'ORCAMENTO' ? <FileText className="h-4 w-4" /> : <Send className="h-4 w-4" />}
-            {submitting ? 'Salvando...' : 'Enviar p/ Fila'}
+            {submitting
+              ? 'Enviando...'
+              : cart.tipo === 'ORCAMENTO'
+                ? 'Enviar Orçamento'
+                : 'Enviar Pedido'}
           </Button>
         </div>
       </div>

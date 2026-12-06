@@ -72,7 +72,7 @@ public sealed class NereusIntegrationAdapter(
                 DuplicateReconciled: false,
                 Outcome: "BLOCKED_SAFETY",
                 Code: "ERP_WRITE_DISABLED",
-                Message: "Gravação no ANSG/Nereus desabilitada por segurança (ERP_WRITE_ENABLED=false). Pedido preservado na fila local aguardando instância Nereus de homologação isolada.",
+                Message: "Envio ao Nereus temporariamente pausado pelo administrador. Pedido pendente de envio.",
                 ErpPedidoId: null,
                 HttpStatusCode: StatusCodes.Status423Locked,
                 DurationMs: sw.ElapsedMilliseconds,
@@ -99,7 +99,7 @@ public sealed class NereusIntegrationAdapter(
                 DuplicateReconciled: false,
                 Outcome: "UNCONFIGURED",
                 Code: "NEREUS_SERVICE_UNCONFIGURED",
-                Message: "URL base do serviço DataSnap anServer (homologação isolada) não configurada.",
+                Message: "Aguardando conexão com o servidor.",
                 ErpPedidoId: null,
                 HttpStatusCode: null,
                 DurationMs: sw.ElapsedMilliseconds,
@@ -150,7 +150,7 @@ public sealed class NereusIntegrationAdapter(
                         DuplicateReconciled: false,
                         Outcome: "REJECTED_BUSINESS",
                         Code: "DATASNAP_UNAUTHORIZED",
-                        Message: "Autenticação Basic/Sessão DataSnap recusada pelo anServer (HTTP 401).",
+                        Message: "Pedido não enviado: falha na autenticação com o servidor Nereus.",
                         ErpPedidoId: null,
                         HttpStatusCode: statusCode,
                         DurationMs: sw.ElapsedMilliseconds,
@@ -171,7 +171,9 @@ public sealed class NereusIntegrationAdapter(
                             DuplicateReconciled: false,
                             Outcome: "REJECTED_PROTOCOL",
                             Code: "ERP_MISSING_ORDER_ID",
-                            Message: parsedMsg ?? "O DataSnap respondeu 2xx sem retornar identificador efetivo do pedido (ID_PEDIDO). Confirmação recusada.",
+                            Message: !string.IsNullOrWhiteSpace(parsedMsg)
+                                ? $"Pedido não enviado: {parsedMsg}"
+                                : "Aguardando confirmação do Nereus.",
                             ErpPedidoId: null,
                             HttpStatusCode: statusCode,
                             DurationMs: sw.ElapsedMilliseconds,
@@ -195,7 +197,7 @@ public sealed class NereusIntegrationAdapter(
                             DuplicateReconciled: false,
                             Outcome: "OUTCOME_UNKNOWN_NO_RETRY",
                             Code: "ERP_CONFIRMATION_NOT_FOUND",
-                            Message: $"O DataSnap respondeu HTTP {statusCode} (candidato {candidateId}), porém a consulta efetiva no ERP não localizou o pedido. Marcado como 'resultado_desconhecido' para reconciliação.",
+                            Message: "Aguardando confirmação do Nereus.",
                             ErpPedidoId: null,
                             HttpStatusCode: statusCode,
                             DurationMs: sw.ElapsedMilliseconds,
@@ -204,13 +206,16 @@ public sealed class NereusIntegrationAdapter(
                     }
 
                     sw.Stop();
+                    var nroReal = !string.IsNullOrWhiteSpace(confirmation.NroPedido)
+                        ? confirmation.NroPedido
+                        : confirmation.ErpPedidoId;
                     return new NereusIntegrationResult(
                         Accepted: true,
                         BlockedBySafetyFlag: false,
                         DuplicateReconciled: false,
                         Outcome: "CONFIRMED",
                         Code: "ERP_CONFIRMED",
-                        Message: $"Pedido confirmado efetivamente no ERP Nereus (ID: {confirmation.ErpPedidoId}, Nro: {confirmation.NroPedido ?? "-"}, Status: {confirmation.ErpStatus ?? "-"}).",
+                        Message: $"Pedido enviado com sucesso! Nº Nereus: {nroReal}.",
                         ErpPedidoId: confirmation.ErpPedidoId,
                         HttpStatusCode: statusCode,
                         DurationMs: sw.ElapsedMilliseconds,
@@ -253,7 +258,7 @@ public sealed class NereusIntegrationAdapter(
                         DuplicateReconciled: false,
                         Outcome: "REJECTED_BUSINESS",
                         Code: $"DATASNAP_HTTP_{statusCode}",
-                        Message: $"Rejeição comercial do anServer DataSnap (HTTP {statusCode}).",
+                        Message: $"Pedido não enviado: recusado pelo Nereus (código {statusCode}).",
                         ErpPedidoId: null,
                         HttpStatusCode: statusCode,
                         DurationMs: sw.ElapsedMilliseconds,
@@ -277,8 +282,8 @@ public sealed class NereusIntegrationAdapter(
                     Outcome: unknownNoRetry ? "OUTCOME_UNKNOWN_NO_RETRY" : "ERROR_TRANSPORT",
                     Code: unknownNoRetry ? "NEREUS_OUTCOME_UNKNOWN" : $"DATASNAP_HTTP_{statusCode}",
                     Message: unknownNoRetry
-                        ? $"Resultado desconhecido do anServer (HTTP {statusCode}). Reenvio automático bloqueado até reconciliação."
-                        : $"Falha no serviço DataSnap anServer após {attempt} tentativa(s) (HTTP {statusCode}).",
+                        ? "Aguardando confirmação do Nereus."
+                        : "Aguardando conexão com o servidor.",
                     ErpPedidoId: null,
                     HttpStatusCode: statusCode,
                     DurationMs: sw.ElapsedMilliseconds,
@@ -301,9 +306,7 @@ public sealed class NereusIntegrationAdapter(
                     DuplicateReconciled: false,
                     Outcome: noRetry ? "OUTCOME_UNKNOWN_NO_RETRY" : "TIMEOUT",
                     Code: noRetry ? "NEREUS_TIMEOUT_NO_RETRY" : "NEREUS_TIMEOUT",
-                    Message: noRetry
-                        ? $"Timeout ({timeoutSec}s) com resultado desconhecido. Reenvio bloqueado até reconciliação no ERP."
-                        : $"Timeout ({timeoutSec}s) ao comunicar com o DataSnap anServer após {attempt} tentativa(s).",
+                    Message: "Aguardando conexão com o servidor.",
                     ErpPedidoId: null,
                     HttpStatusCode: StatusCodes.Status504GatewayTimeout,
                     DurationMs: sw.ElapsedMilliseconds,
@@ -326,9 +329,7 @@ public sealed class NereusIntegrationAdapter(
                     DuplicateReconciled: false,
                     Outcome: noRetry ? "OUTCOME_UNKNOWN_NO_RETRY" : "ERROR_TRANSPORT",
                     Code: noRetry ? "NEREUS_NETWORK_NO_RETRY" : "NEREUS_UNREACHABLE",
-                    Message: noRetry
-                        ? $"Falha de rede com resultado desconhecido ({ex.Message}). Reenvio bloqueado até reconciliação."
-                        : $"Serviço DataSnap anServer inacessível após {attempt} tentativa(s): {ex.Message}",
+                    Message: "Aguardando conexão com o servidor.",
                     ErpPedidoId: null,
                     HttpStatusCode: StatusCodes.Status503ServiceUnavailable,
                     DurationMs: sw.ElapsedMilliseconds,

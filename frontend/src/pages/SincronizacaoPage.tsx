@@ -26,10 +26,10 @@ const STATUS_META: Record<
   { label: string; tone: 'slate' | 'amber' | 'emerald' | 'rose'; icon: typeof Clock }
 > = {
   rascunho: { label: 'Rascunho', tone: 'slate', icon: FileEdit },
-  pendente: { label: 'Pendente (Fila)', tone: 'amber', icon: Clock },
-  confirmado: { label: 'Confirmado ERP', tone: 'emerald', icon: CheckCircle2 },
-  rejeitado: { label: 'Rejeitado', tone: 'rose', icon: AlertOctagon },
-  resultado_desconhecido: { label: 'Reconciliação Obrigatória', tone: 'rose', icon: ShieldAlert },
+  pendente: { label: 'Pedido pendente de envio', tone: 'amber', icon: Clock },
+  confirmado: { label: 'Pedido enviado com sucesso', tone: 'emerald', icon: CheckCircle2 },
+  rejeitado: { label: 'Pedido não enviado', tone: 'rose', icon: AlertOctagon },
+  resultado_desconhecido: { label: 'Aguardando confirmação do Nereus', tone: 'rose', icon: ShieldAlert },
 };
 
 export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPageProps) {
@@ -94,15 +94,16 @@ export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPagePr
 
   const handleSyncToErp = async (operationUuid: string) => {
     setSyncingUuid(operationUuid);
-    setFeedback(null);
+    setFeedback({ type: 'info', text: 'Enviando pedido ao Nereus...' });
     try {
       const res = await api.sincronizarPedido(operationUuid);
-      setFeedback({ type: 'info', text: res.message });
+      setFeedback({ type: 'info', text: res.message || 'Pedido enviado com sucesso!' });
+      await qc.invalidateQueries({ queryKey: ['erp-orders'] });
     } catch (err) {
       const e = err as Error & { status?: number };
       setFeedback({
         type: e.status === 423 ? 'warn' : 'err',
-        text: e.message,
+        text: e.message || 'Aguardando conexão com o servidor.',
       });
     } finally {
       setSyncingUuid(null);
@@ -122,9 +123,9 @@ export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPagePr
     <div className="space-y-5 animate-fade-in">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-extrabold">Sincronização e Fila Persistente</h2>
+          <h2 className="text-lg font-extrabold">Sincronização de Pedidos</h2>
           <p className="text-xs text-[var(--text-muted)]">
-            Controle por UUID, prevenção de duplicidade, revalidação comercial e bloqueio seguro de gravação no ANSG.
+            Envio individual de pedidos ao Nereus com prevenção de duplicidade e confirmação efetiva.
           </p>
         </div>
         <Button
@@ -177,11 +178,11 @@ export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPagePr
                       <Badge tone="blue">{order.tipo}</Badge>
                       {order.offlineOnly && (
                         <Badge tone="amber">
-                          <CloudOff className="h-3 w-3" /> Salvo no IndexedDB (Offline)
+                          <CloudOff className="h-3 w-3" /> Aguardando conexão com o servidor
                         </Badge>
                       )}
-                      {!order.erpIntegrado && (
-                        <Badge tone="slate">Não gravado no Nereus</Badge>
+                      {order.erpIntegrado && order.erpPedidoId && (
+                        <Badge tone="emerald">Nº Nereus: {order.erpPedidoId}</Badge>
                       )}
                     </div>
                     <h3 className="mt-2 text-sm font-bold">{order.clienteNome}</h3>
@@ -229,9 +230,15 @@ export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPagePr
                           <RefreshCw
                             className={`h-3.5 w-3.5 ${syncingUuid === order.operationUuid ? 'animate-spin' : ''}`}
                           />
-                          {order.status === 'resultado_desconhecido'
-                            ? 'Bloqueado (Reconciliar)'
-                            : 'Reprocessar / Integrar'}
+                          {syncingUuid === order.operationUuid
+                            ? 'Enviando pedido ao Nereus...'
+                            : order.status === 'resultado_desconhecido'
+                              ? 'Aguardando confirmação do Nereus'
+                              : order.erpIntegrado
+                                ? 'Pedido enviado'
+                                : order.status === 'rejeitado'
+                                  ? 'Reenviar Pedido'
+                                  : 'Enviar Pedido'}
                         </Button>
                       )}
                     </div>

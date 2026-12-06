@@ -53,7 +53,7 @@ export function SobrePage({ user, isOnline }: SobrePageProps) {
               {isOnline ? 'Conectado' : 'Modo Offline'}
             </Badge>
             <Badge tone={healthQuery.data?.erpWriteEnabled ? 'emerald' : 'amber'}>
-              ERP_WRITE_ENABLED={String(healthQuery.data?.erpWriteEnabled ?? false)}
+              {healthQuery.data?.erpWriteEnabled ? 'Integração Nereus Ativa' : 'Envio Pausado'}
             </Badge>
           </div>
         </div>

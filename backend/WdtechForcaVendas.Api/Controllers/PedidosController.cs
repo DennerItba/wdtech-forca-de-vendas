@@ -97,9 +97,20 @@ public sealed class PedidosController(
             return NotFound(new { message = "Pedido local não encontrado para o escopo deste vendedor/empresa." });
 
         if (order.ErpIntegrado || order.Status == "confirmado")
-            return Ok(new { order, integrated = true, wasDuplicate = true, message = "Pedido já confirmado anteriormente." });
+            return Ok(new { order, integrated = true, wasDuplicate = true, message = $"Pedido já enviado ao Nereus ({order.ErpPedidoId ?? order.OperationUuid})." });
 
-        // Regra Sprint 5: Impedir reenvio manual ou automático enquanto não houver reconciliação com o ERP
+        // Verificação prévia de duplicidade no ANSG antes de transmitir
+        var existingInErp = await ansgRepo.ConfirmOrderExistsAsync(order.IdEmp, order.OperationUuid, null, ct);
+        if (existingInErp.ConfirmedInErp && !string.IsNullOrWhiteSpace(existingInErp.ErpPedidoId))
+        {
+            var nro = !string.IsNullOrWhiteSpace(existingInErp.NroPedido) ? existingInErp.NroPedido : existingInErp.ErpPedidoId;
+            var dupMsg = $"Pedido enviado com sucesso! Nº Nereus: {nro}.";
+            localDb.UpdateOrderIntegrationState(order.OperationUuid, "confirmado", nro, dupMsg, erpIntegrado: true, revalidation: order.UltimaRevalidacao);
+            var reconciled = localDb.GetLocalOrder(order.OperationUuid, idEmp, isPriv, idVen)!;
+            return Ok(new { order = reconciled, integrated = true, duplicateReconciled = true, erpPedidoId = nro, message = dupMsg });
+        }
+
+        // Impedir reenvio enquanto aguarda confirmação/reconciliação com o Nereus
         if (order.Status == "resultado_desconhecido")
         {
             return Conflict(new
@@ -107,7 +118,7 @@ public sealed class PedidosController(
                 order,
                 integrated = false,
                 code = "RECONCILIATION_REQUIRED",
-                message = "Este pedido está em estado 'resultado_desconhecido'. Reenvio bloqueado até reconciliação administrativa com o ERP Nereus."
+                message = "Aguardando confirmação do Nereus."
             });
         }
 
@@ -143,8 +154,8 @@ public sealed class PedidosController(
                 .Select(i => i.Message)
                 .ToList();
             var detailedMsg = errorDetails.Count > 0
-                ? string.Join(" ", errorDetails)
-                : "Pedido pendente de ajuste comercial antes da sincronização.";
+                ? $"Pedido não enviado: {string.Join(" ", errorDetails)}"
+                : "Pedido não enviado: ajuste comercial necessário antes do envio.";
             localDb.UpdateOrderIntegrationState(order.OperationUuid, "rejeitado", null, detailedMsg, false, reval);
             localDb.LogSyncError(order.OperationUuid, "COMMERCIAL_REVALIDATION_FAILED", detailedMsg);
             var rejected = localDb.GetLocalOrder(order.OperationUuid, idEmp, isPriv, idVen)!;
@@ -166,7 +177,7 @@ public sealed class PedidosController(
                 order,
                 integrated = false,
                 code = "SYNC_ALREADY_IN_FLIGHT",
-                message = "Pedido já possui uma transmissão em andamento ou pendente de reconciliação."
+                message = "Aguardando confirmação do Nereus."
             });
         }
 

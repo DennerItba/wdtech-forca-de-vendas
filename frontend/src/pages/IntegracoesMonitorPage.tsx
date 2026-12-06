@@ -90,15 +90,17 @@ export function IntegracoesMonitorPage() {
               {s?.protocolStatus ?? 'Carregando estado da integração...'}
             </h2>
             <p className="mt-1 text-xs text-sky-200/80">
-              Protocolo nativo identificado: anServer.exe (DataSnap REST :8888 / TDynamicServerModuleSession.CallMethodOnServerJSON • ProcPedido).
-              Escrita bloqueada em produção (ERP_WRITE_ENABLED=false).
+              Integração nativa Nereus (127.0.0.1:8888 • ProcPedido).{' '}
+              {s?.erpWriteEnabled
+                ? 'Envio comercial ativo e operacional.'
+                : 'Envio temporariamente pausado pelo administrador.'}
             </p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={s?.erpWriteEnabled ? 'emerald' : 'amber'}>
             <Lock className="h-3 w-3" />
-            ERP_WRITE_ENABLED={String(s?.erpWriteEnabled ?? false)}
+            {s?.erpWriteEnabled ? 'Integração Ativa' : 'Envio Pausado'}
           </Badge>
           <Button size="sm" variant="primary" onClick={handleReprocessAll} disabled={reprocessing}>
             <RefreshCw className={`h-3.5 w-3.5 ${reprocessing ? 'animate-spin' : ''}`} />

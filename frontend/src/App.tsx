@@ -271,12 +271,33 @@ export default function App() {
 
     try {
       if (isOnline) {
+        if (!asDraft) {
+          showToast('Enviando pedido ao Nereus...');
+        }
         const res = await api.salvarPedido(payload);
-        showToast(
-          res.wasDuplicate
-            ? 'Duplicidade prevenida por UUID: pedido já registrado.'
-            : `${cart.tipo === 'ORCAMENTO' ? 'Orçamento' : 'Pedido'} salvo (${res.order.status.toUpperCase()}).`
-        );
+        if (!asDraft && res.order.status === 'pendente') {
+          try {
+            const syncRes = await api.sincronizarPedido(res.order.operationUuid);
+            showToast(syncRes.message || 'Pedido enviado com sucesso!');
+            qc.invalidateQueries({ queryKey: ['erp-orders'] });
+          } catch (syncErr) {
+            const errMsg =
+              syncErr instanceof Error && syncErr.message
+                ? syncErr.message
+                : 'Pedido pendente de envio.';
+            showToast(errMsg);
+          }
+        } else {
+          showToast(
+            asDraft
+              ? 'Rascunho salvo com sucesso.'
+              : res.wasDuplicate
+                ? 'Pedido já registrado anteriormente.'
+                : res.order.status === 'rejeitado'
+                  ? `Pedido não enviado: ${res.order.erpMensagem || 'verifique os itens do pedido.'}`
+                  : 'Pedido pendente de envio.'
+          );
+        }
         qc.invalidateQueries({ queryKey: ['local-orders'] });
         qc.invalidateQueries({ queryKey: ['dashboard'] });
       } else {
@@ -301,13 +322,13 @@ export default function App() {
         vrTotal,
         itens: cart.itens,
         erpIntegrado: false,
-        erpMensagem: 'Salvo no IndexedDB (modo offline). Aguardando reconexão para sincronização.',
+        erpMensagem: 'Aguardando conexão com o servidor.',
         createdAtUtc: new Date().toISOString(),
         updatedAtUtc: new Date().toISOString(),
         offlineOnly: true,
       };
       await saveOfflineOrder(offlineOrder);
-      showToast('Sem conexão: pedido salvo na fila offline.');
+      showToast('Aguardando conexão com o servidor. Pedido pendente de envio.');
     } finally {
       setSubmitting(false);
       if (!asDraft) {

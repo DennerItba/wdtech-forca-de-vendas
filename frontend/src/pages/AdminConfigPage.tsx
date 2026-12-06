@@ -142,7 +142,7 @@ export function AdminConfigPage() {
               </div>
             </div>
             <Badge tone={cfgQuery.data?.erpWriteEnabled ? 'emerald' : 'amber'}>
-              ERP_WRITE={String(cfgQuery.data?.erpWriteEnabled ?? false)}
+              {cfgQuery.data?.erpWriteEnabled ? 'Integração Nereus Ativa' : 'Envio Pausado'}
             </Badge>
           </div>
 
