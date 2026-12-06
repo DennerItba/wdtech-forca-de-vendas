@@ -255,21 +255,32 @@ export function AdminConfigPage() {
                       Multiempresa: {selectedEstacao.qtdeMultiempresa ? 'SIM' : 'NÃO'}
                     </Badge>
                   </div>
+                  {pdvPagamentosQuery.isError && (
+                    <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-2 text-rose-300">
+                      Falha ao consultar formas de pagamento do PDV em public.tb_pdv_pgto. Nenhuma forma foi liberada por fallback.
+                    </div>
+                  )}
                   {pdvPagamentosQuery.data && (
                     <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 p-2">
                       <p className="mb-1 font-semibold text-[var(--text-secondary)]">
                         Formas de pagamento habilitadas para este PDV (C_MB_FN_PGTO): {pdvPagamentosQuery.data.length}
                       </p>
-                      <div className="flex flex-wrap gap-1">
-                        {pdvPagamentosQuery.data.slice(0, 10).map((pg) => (
-                          <Badge key={pg.idPgto} tone="blue">
-                            {pg.descricao}
-                          </Badge>
-                        ))}
-                        {pdvPagamentosQuery.data.length > 10 && (
-                          <Badge tone="slate">+{pdvPagamentosQuery.data.length - 10} mais</Badge>
-                        )}
-                      </div>
+                      {pdvPagamentosQuery.data.length === 0 ? (
+                        <p className="text-amber-300">
+                          Nenhuma forma de pagamento vinculada a este PDV em public.tb_pdv_pgto.
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap gap-1">
+                          {pdvPagamentosQuery.data.slice(0, 10).map((pg) => (
+                            <Badge key={pg.idPgto} tone="blue">
+                              {pg.descricao}
+                            </Badge>
+                          ))}
+                          {pdvPagamentosQuery.data.length > 10 && (
+                            <Badge tone="slate">+{pdvPagamentosQuery.data.length - 10} mais</Badge>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

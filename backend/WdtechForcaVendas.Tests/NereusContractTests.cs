@@ -410,4 +410,21 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
         Assert.False(recovered.ErpIntegrado);
         Assert.False(db2.TryMarkOrderInFlight(opUuid));
     }
+
+    [Fact]
+    public async Task FormasPagamento_WithoutPdvSelected_ReturnsEmptyWithoutUnsafeFallback()
+    {
+        var tempDb = Path.Combine(Path.GetTempPath(), $"wdtech_nopdv_{Guid.NewGuid():N}.db");
+        var opts = new AppOptions { LocalDatabasePath = tempDb };
+        var protector = new WdtechForcaVendas.Api.Security.CredentialProtector("strong-test-key-nopdv-payments-2026!!");
+        var erpCfg = new ErpConnectionConfig { EstacaoId = null };
+        var db = new WdtechForcaVendas.Api.Data.LocalOperationalDb(opts, protector, erpCfg);
+        var repo = new WdtechForcaVendas.Api.Data.AnsgReadOnlyRepository(db, opts);
+
+        var result = await repo.GetFormasPagamentoAsync(CancellationToken.None, idPdv: null);
+        Assert.Empty(result);
+
+        var resultZero = await repo.GetFormasPagamentoAsync(CancellationToken.None, idPdv: 0);
+        Assert.Empty(resultZero);
+    }
 }

@@ -1342,99 +1342,48 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         CancellationToken ct,
         long? idPdv = null)
     {
-        // Espelha a consulta nativa C_MB_FN_PGTO com parâmetro ID_PDV (balcao1111.apk -> Atualizacao.inserePGTOLocal):
-        // Quando id_pdv está configurado e possui vínculos em public.tb_pdv_pgto, filtra exclusivamente as formas habilitadas para o PDV.
-        if (idPdv.HasValue && idPdv.Value > 0)
+        // Regra nativa comprovada em balcao1111.apk (Atualizacao.inserePGTOLocal / C_MB_FN_PGTO com parâmetro ID_PDV):
+        // Formas de pagamento são estritamente vinculadas ao PDV/Estação selecionado.
+        // NUNCA faz fallback silencioso liberando todas as formas de public.fn_pgto quando ID_PDV está ausente,
+        // quando a consulta retorna vazia ou quando ocorre falha de banco.
+        if (!idPdv.HasValue || idPdv.Value <= 0)
         {
-            try
-            {
-                var (pdvConn, pdvTx) = await OpenReadOnlyAsync(ct);
-                await using var _pc = pdvConn;
-                await using var _pt = pdvTx;
-
-                const string pdvSql = """
-                    SELECT DISTINCT
-                        p.id_pgto,
-                        COALESCE(p.descricao, ''),
-                        p.tipo,
-                        COALESCE(p.parcela_qtde, 1),
-                        COALESCE(p.parcela_qtde_default, 1),
-                        COALESCE(p.parcela_dias, 0),
-                        COALESCE(p.parcela_intervalo, 30),
-                        COALESCE(p.per_acrescimo, 0),
-                        COALESCE(p.per_desconto, 0),
-                        COALESCE(p.per_desconto_maximo, 0),
-                        COALESCE(p.per_comissao, 0),
-                        COALESCE(p.vr_min_parcela, 0)
-                    FROM public.tb_pdv_pgto pp
-                    JOIN public.fn_pgto p ON p.id_pgto = pp.id_pgto
-                    WHERE pp.id_pdv = @idPdv
-                      AND p.ativo = 'SIM'
-                    ORDER BY 2;
-                    """;
-
-                var pdvList = new List<FormaPagamentoDto>();
-                await using (var cmd = new NpgsqlCommand(pdvSql, pdvConn, pdvTx))
-                {
-                    cmd.Parameters.AddWithValue("@idPdv", idPdv.Value);
-                    await using var r = await cmd.ExecuteReaderAsync(ct);
-                    while (await r.ReadAsync(ct))
-                    {
-                        pdvList.Add(new FormaPagamentoDto(
-                            r.GetInt64(0),
-                            r.GetString(1),
-                            r.IsDBNull(2) ? null : r.GetString(2),
-                            Math.Max(1, r.GetInt64(3)),
-                            Math.Max(1, r.GetInt64(4)),
-                            r.GetInt64(5),
-                            r.GetInt64(6),
-                            r.GetDecimal(7),
-                            r.GetDecimal(8),
-                            r.GetDecimal(9),
-                            r.GetDecimal(10),
-                            r.GetDecimal(11)));
-                    }
-                }
-                await pdvTx.CommitAsync(ct);
-                if (pdvList.Count > 0)
-                    return pdvList;
-            }
-            catch (PostgresException)
-            {
-                // Fallback seguro para fn_pgto caso o vínculo tb_pdv_pgto não exista ou não esteja povoado
-            }
+            return Array.Empty<FormaPagamentoDto>();
         }
 
         var (conn, tx) = await OpenReadOnlyAsync(ct);
         await using var _c = conn;
         await using var _t = tx;
 
-        const string sql = """
-            SELECT
-                id_pgto,
-                COALESCE(descricao, ''),
-                tipo,
-                COALESCE(parcela_qtde, 1),
-                COALESCE(parcela_qtde_default, 1),
-                COALESCE(parcela_dias, 0),
-                COALESCE(parcela_intervalo, 30),
-                COALESCE(per_acrescimo, 0),
-                COALESCE(per_desconto, 0),
-                COALESCE(per_desconto_maximo, 0),
-                COALESCE(per_comissao, 0),
-                COALESCE(vr_min_parcela, 0)
-            FROM public.fn_pgto
-            WHERE ativo = 'SIM'
-            ORDER BY descricao;
+        const string pdvSql = """
+            SELECT DISTINCT
+                p.id_pgto,
+                COALESCE(p.descricao, ''),
+                p.tipo,
+                COALESCE(p.parcela_qtde, 1),
+                COALESCE(p.parcela_qtde_default, 1),
+                COALESCE(p.parcela_dias, 0),
+                COALESCE(p.parcela_intervalo, 30),
+                COALESCE(p.per_acrescimo, 0),
+                COALESCE(p.per_desconto, 0),
+                COALESCE(p.per_desconto_maximo, 0),
+                COALESCE(p.per_comissao, 0),
+                COALESCE(p.vr_min_parcela, 0)
+            FROM public.tb_pdv_pgto pp
+            JOIN public.fn_pgto p ON p.id_pgto = pp.id_pgto
+            WHERE pp.id_pdv = @idPdv
+              AND p.ativo = 'SIM'
+            ORDER BY 2;
             """;
 
-        var list = new List<FormaPagamentoDto>();
-        await using (var cmd = new NpgsqlCommand(sql, conn, tx))
-        await using (var r = await cmd.ExecuteReaderAsync(ct))
+        var pdvList = new List<FormaPagamentoDto>();
+        await using (var cmd = new NpgsqlCommand(pdvSql, conn, tx))
         {
+            cmd.Parameters.AddWithValue("@idPdv", idPdv.Value);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct))
             {
-                list.Add(new FormaPagamentoDto(
+                pdvList.Add(new FormaPagamentoDto(
                     r.GetInt64(0),
                     r.GetString(1),
                     r.IsDBNull(2) ? null : r.GetString(2),
@@ -1450,7 +1399,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             }
         }
         await tx.CommitAsync(ct);
-        return list;
+        return pdvList;
     }
 
     public async Task<OrderRevalidationResultDto> RevalidateOrderAsync(
