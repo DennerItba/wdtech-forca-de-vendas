@@ -23,16 +23,18 @@ export function AdminConfigPage() {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [diag, setDiag] = useState<ErpDiagnostics | null>(null);
-  const [msg, setMsg] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ tone: 'info' | 'error'; text: string } | null>(null);
 
   const cfgQuery = useQuery({
     queryKey: ['admin-erp-config'],
     queryFn: api.getAdminConfig,
+    retry: false,
   });
 
   const auditQuery = useQuery({
     queryKey: ['admin-audit'],
     queryFn: api.getAuditLogs,
+    retry: false,
   });
 
   useEffect(() => {
@@ -59,11 +61,17 @@ export function AdminConfigPage() {
         empresaId,
       });
       setPassword('');
-      setMsg('Configuração salva e criptografada (AES-256-GCM) exclusivamente no backend local.');
+      setMsg({
+        tone: 'info',
+        text: 'Configuração do PostgreSQL ANSG salva e criptografada (AES-256-GCM) exclusivamente no servidor local.',
+      });
       cfgQuery.refetch();
       auditQuery.refetch();
     } catch (err) {
-      setMsg(err instanceof Error ? err.message : 'Erro ao salvar configuração.');
+      setMsg({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Erro ao salvar configuração do ANSG.',
+      });
     } finally {
       setSaving(false);
     }
@@ -83,7 +91,10 @@ export function AdminConfigPage() {
       });
       setDiag(res);
     } catch (err) {
-      setMsg(err instanceof Error ? err.message : 'Erro ao testar conexão.');
+      setMsg({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Erro ao testar conexão com o PostgreSQL ANSG.',
+      });
     } finally {
       setTesting(false);
     }
@@ -161,9 +172,23 @@ export function AdminConfigPage() {
               </div>
             </div>
 
+            {cfgQuery.isError && (
+              <p className="rounded-xl border border-rose-500/35 bg-rose-500/15 p-2.5 text-xs text-rose-300">
+                {cfgQuery.error instanceof Error
+                  ? cfgQuery.error.message
+                  : 'Não foi possível carregar a configuração do ANSG.'}
+              </p>
+            )}
+
             {msg && (
-              <p className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-2.5 text-xs text-sky-300">
-                {msg}
+              <p
+                className={`rounded-xl border p-2.5 text-xs ${
+                  msg.tone === 'error'
+                    ? 'border-rose-500/35 bg-rose-500/15 text-rose-300'
+                    : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                }`}
+              >
+                {msg.text}
               </p>
             )}
 

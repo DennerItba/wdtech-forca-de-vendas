@@ -35,8 +35,29 @@ export function setServerBaseUrl(url: string): void {
   }
 }
 
+export function isJwtExpired(token: string | null): boolean {
+  if (!token) return true;
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return true;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const payload = JSON.parse(atob(base64)) as { exp?: number };
+    if (!payload.exp) return false;
+    // Considera expirado com 15s de folga
+    return Date.now() >= payload.exp * 1000 - 15_000;
+  } catch {
+    return true;
+  }
+}
+
 export function getStoredToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+  const token = localStorage.getItem(TOKEN_KEY);
+  if (!token) return null;
+  if (isJwtExpired(token)) {
+    clearSession();
+    return null;
+  }
+  return token;
 }
 
 export function getStoredUser(): UserProfile | null {
@@ -60,7 +81,8 @@ export function clearSession(): void {
 }
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = getStoredToken();
+  const isLoginCall = path.includes('/api/auth/login');
+  const token = isLoginCall ? null : getStoredToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(init?.headers as Record<string, string> | undefined),
@@ -73,14 +95,43 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const fullUrl = path.startsWith('http') ? path : `${baseUrl}${path}`;
   const resp = await fetch(fullUrl, { ...init, headers });
   const text = await resp.text();
-  const parsed = text ? JSON.parse(text) : null;
+  let parsed: Record<string, unknown> | null = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      parsed = null;
+    }
+  }
 
   if (!resp.ok) {
-    const err = new Error(parsed?.message || `Erro HTTP ${resp.status}`) as Error & {
+    const serverMsg = typeof parsed?.message === 'string' ? parsed.message : null;
+    let friendlyMessage = serverMsg;
+
+    if (resp.status === 401) {
+      friendlyMessage = serverMsg
+        || (isLoginCall
+          ? 'Usuário ou senha do aplicativo inválidos.'
+          : 'Sua sessão no aplicativo expirou ou o token JWT é inválido. Faça login novamente.');
+      if (!isLoginCall) {
+        clearSession();
+        window.dispatchEvent(new CustomEvent('wdtech:session-expired', { detail: friendlyMessage }));
+      }
+    } else if (resp.status === 403) {
+      friendlyMessage = serverMsg || 'Acesso negado: esta operação exige permissão de Administrador.';
+    } else if (!friendlyMessage) {
+      friendlyMessage = `Falha na comunicação com o servidor (código ${resp.status}).`;
+    }
+
+    const err = new Error(friendlyMessage) as Error & {
       status?: number;
+      code?: string;
+      source?: string;
       payload?: unknown;
     };
     err.status = resp.status;
+    err.code = typeof parsed?.code === 'string' ? parsed.code : undefined;
+    err.source = typeof parsed?.source === 'string' ? parsed.source : undefined;
     err.payload = parsed;
     throw err;
   }

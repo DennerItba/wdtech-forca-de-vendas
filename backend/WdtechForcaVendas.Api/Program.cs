@@ -117,6 +117,49 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidAudience = appOptions.JwtAudience,
             IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(appOptions.JwtSecret))
         };
+        options.Events = new JwtBearerEvents
+        {
+            OnAuthenticationFailed = ctx =>
+            {
+                if (ctx.Exception is SecurityTokenExpiredException)
+                {
+                    ctx.HttpContext.Items["JwtExpired"] = true;
+                }
+                return Task.CompletedTask;
+            },
+            OnChallenge = async ctx =>
+            {
+                ctx.HandleResponse();
+                var expired = ctx.HttpContext.Items.TryGetValue("JwtExpired", out var flag) && flag is true;
+                ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                ctx.Response.ContentType = "application/json; charset=utf-8";
+                var payload = expired
+                    ? new
+                    {
+                        code = "APP_SESSION_EXPIRED",
+                        source = "APP_AUTH",
+                        message = "Sua sessão no aplicativo expirou. Faça login novamente para acessar esta área."
+                    }
+                    : new
+                    {
+                        code = "APP_AUTH_REQUIRED",
+                        source = "APP_AUTH",
+                        message = "Autenticação do aplicativo necessária ou token JWT inválido. Faça login novamente."
+                    };
+                await ctx.Response.WriteAsJsonAsync(payload);
+            },
+            OnForbidden = async ctx =>
+            {
+                ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                ctx.Response.ContentType = "application/json; charset=utf-8";
+                await ctx.Response.WriteAsJsonAsync(new
+                {
+                    code = "APP_FORBIDDEN",
+                    source = "APP_AUTH",
+                    message = "Permissão insuficiente: esta operação administrativa exige perfil de Administrador."
+                });
+            }
+        };
     });
 
 builder.Services.AddAuthorization();

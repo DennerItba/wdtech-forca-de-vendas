@@ -124,6 +124,32 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 PedidosHistorico: pedidos,
                 ErrorMessage: null);
         }
+        catch (PostgresException pgEx)
+        {
+            sw.Stop();
+            var friendlyMsg = pgEx.SqlState switch
+            {
+                "28P01" or "28000" => $"Falha de autenticação no PostgreSQL ANSG ({pgEx.SqlState}): usuário ou senha do banco inválidos.",
+                "3D000" => $"Banco de dados PostgreSQL ANSG '{cfg.Database}' não encontrado no servidor {cfg.Host}:{cfg.Port}.",
+                "42501" => $"Permissão insuficiente do usuário '{cfg.Username}' no PostgreSQL ANSG ({pgEx.MessageText}).",
+                _ => $"Erro PostgreSQL ANSG ({pgEx.SqlState}): {pgEx.MessageText}"
+            };
+            return new ErpDiagnosticsDto(
+                Connected: false,
+                LatencyMs: sw.ElapsedMilliseconds,
+                PostgresVersion: null,
+                ReadOnlyEnforced: true,
+                ErpWriteEnabled: appOptions.ErpWriteEnabled,
+                ConnectedDatabaseUser: null,
+                UsingSuperuser: false,
+                EmpresasAtivas: 0,
+                ClientesTotal: 0,
+                VendedoresAtivos: 0,
+                ProdutosEmpresa: 0,
+                FormasPagamentoAtivas: 0,
+                PedidosHistorico: 0,
+                ErrorMessage: friendlyMsg);
+        }
         catch (Exception ex)
         {
             sw.Stop();
@@ -141,7 +167,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 ProdutosEmpresa: 0,
                 FormasPagamentoAtivas: 0,
                 PedidosHistorico: 0,
-                ErrorMessage: ex.Message);
+                ErrorMessage: $"Falha de conexão com o servidor PostgreSQL ANSG ({cfg.Host}:{cfg.Port}): {ex.Message}");
         }
     }
 

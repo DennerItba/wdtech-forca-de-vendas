@@ -7,9 +7,10 @@ import type { UserProfile } from '@/types/api';
 
 interface LoginPageProps {
   onLoginSuccess: (user: UserProfile) => void;
+  initialNotice?: string | null;
 }
 
-export function LoginPage({ onLoginSuccess }: LoginPageProps) {
+export function LoginPage({ onLoginSuccess, initialNotice }: LoginPageProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [serverUrl, setServerUrl] = useState(() => getServerBaseUrl());
@@ -79,6 +80,12 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
               />
             </div>
           </div>
+
+          {initialNotice && !error && (
+            <p className="rounded-xl border border-amber-500/40 bg-amber-500/15 p-2.5 text-xs text-amber-200">
+              {initialNotice}
+            </p>
+          )}
 
           {error && (
             <p className="rounded-xl border border-rose-500/40 bg-rose-500/15 p-2.5 text-xs text-rose-200">

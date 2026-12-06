@@ -65,11 +65,32 @@ export default function App() {
   const [offlinePgtos, setOfflinePgtos] = useState<FormaPagamento[]>([]);
   const [installPrompt, setInstallPrompt] = useState<{ prompt: () => Promise<void> } | null>(null);
   const [showSplash, setShowSplash] = useState(true);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const t = setTimeout(() => setShowSplash(false), 650);
     return () => clearTimeout(t);
   }, []);
+
+  // Redireciona automaticamente ao login se o JWT expirar ou for invalidado pelo servidor
+  useEffect(() => {
+    const onExpired = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      clearSession();
+      setUser(null);
+      setSessionNotice(detail || 'Sua sessão no aplicativo expirou. Faça login novamente.');
+    };
+    window.addEventListener('wdtech:session-expired', onExpired);
+    return () => window.removeEventListener('wdtech:session-expired', onExpired);
+  }, []);
+
+  // Valida sessão restaurada do localStorage ao iniciar online
+  useEffect(() => {
+    if (!user || !isOnline) return;
+    api.me().catch(() => {
+      // Se retornar 401, o evento wdtech:session-expired já limpa a sessão e exibe o aviso
+    });
+  }, [user, isOnline]);
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -263,7 +284,15 @@ export default function App() {
   }
 
   if (!user) {
-    return <LoginPage onLoginSuccess={setUser} />;
+    return (
+      <LoginPage
+        initialNotice={sessionNotice}
+        onLoginSuccess={(u) => {
+          setSessionNotice(null);
+          setUser(u);
+        }}
+      />
+    );
   }
 
   const isPrivileged = user.role === 'Admin' || user.role === 'Gerente';
