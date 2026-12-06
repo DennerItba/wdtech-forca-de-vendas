@@ -161,7 +161,7 @@ public sealed class NereusIntegrationAdapter(
                 // Resposta 2xx do DataSnap: interpretar {"result":[...]} e CONFIRMAR EFETIVAMENTE NO ERP
                 if (resp.IsSuccessStatusCode)
                 {
-                    var (parsedOk, candidateId, parsedMsg) = ParseDataSnapResult(rawBody);
+                    var (parsedOk, candidateId, parsedMsg) = ParseDataSnapResult(rawBody, order.OperationUuid.ToUpperInvariant());
                     if (!parsedOk || string.IsNullOrWhiteSpace(candidateId))
                     {
                         sw.Stop();
@@ -221,7 +221,7 @@ public sealed class NereusIntegrationAdapter(
                 // Conflito 409: tentar confirmação efetiva de duplicidade no ERP
                 if (resp.StatusCode == HttpStatusCode.Conflict)
                 {
-                    var (_, candidateId, _) = ParseDataSnapResult(rawBody);
+                    var (_, candidateId, _) = ParseDataSnapResult(rawBody, order.OperationUuid.ToUpperInvariant());
                     var confirmation = await confirmationLookup.ConfirmOrderExistsAsync(
                         order.IdEmp, order.OperationUuid, candidateId, ct);
 
@@ -364,6 +364,11 @@ public sealed class NereusIntegrationAdapter(
         {
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", dsCfg.AuthToken);
         }
+        else
+        {
+            // Comportamento padrão nativo do DSRESTConnection.java (balcao1111.apk linha 392)
+            req.Headers.Authorization = new AuthenticationHeaderValue("Basic", "Og==");
+        }
 
         lock (_sessionLock)
         {
@@ -400,8 +405,12 @@ public sealed class NereusIntegrationAdapter(
 
     /// <summary>
     /// Interpreta o envelope padrão Embarcadero DataSnap REST: {"result": [ { "ID_PEDIDO": "...", ... } ]}.
+    /// Quando ProcPedido retorna {"result":[{}]} ou {"result":[null]} sem "error", utiliza o UUID enviado
+    /// como candidato EXCLUSIVAMENTE para confirmação efetiva na tabela public.vnd_pedido.
     /// </summary>
-    private static (bool Ok, string? CandidateId, string? Message) ParseDataSnapResult(string rawJson)
+    private static (bool Ok, string? CandidateId, string? Message) ParseDataSnapResult(
+        string rawJson,
+        string? sentOrderUuidUpper = null)
     {
         if (string.IsNullOrWhiteSpace(rawJson))
             return (false, null, "Resposta vazia do DataSnap.");
@@ -415,7 +424,11 @@ public sealed class NereusIntegrationAdapter(
                 return (false, null, errEl.GetString() ?? "Erro retornado pelo DataSnap.");
 
             JsonElement payload = root;
-            if (root.TryGetProperty("result", out var resArr) && resArr.ValueKind == JsonValueKind.Array && resArr.GetArrayLength() > 0)
+            bool hasResultArray = root.TryGetProperty("result", out var resArr)
+                && resArr.ValueKind == JsonValueKind.Array
+                && resArr.GetArrayLength() > 0;
+
+            if (hasResultArray)
             {
                 payload = resArr[0];
             }
@@ -427,13 +440,25 @@ public sealed class NereusIntegrationAdapter(
                     ?? TryGetStringIgnoreCase(payload, "id_pedido");
                 string? msg = TryGetStringIgnoreCase(payload, "MENSAGEM")
                     ?? TryGetStringIgnoreCase(payload, "message");
-                return (!string.IsNullOrWhiteSpace(id), id, msg);
+                if (!string.IsNullOrWhiteSpace(id))
+                    return (true, id, msg);
+
+                if (hasResultArray && !string.IsNullOrWhiteSpace(sentOrderUuidUpper))
+                    return (true, sentOrderUuidUpper, msg);
+
+                return (false, null, msg);
             }
 
             if (payload.ValueKind == JsonValueKind.String)
             {
                 var val = payload.GetString();
                 return (!string.IsNullOrWhiteSpace(val), val, null);
+            }
+
+            if (hasResultArray && (payload.ValueKind == JsonValueKind.Null || payload.ValueKind == JsonValueKind.True)
+                && !string.IsNullOrWhiteSpace(sentOrderUuidUpper))
+            {
+                return (true, sentOrderUuidUpper, null);
             }
 
             return (false, null, "Formato de resposta DataSnap não reconhecido.");
