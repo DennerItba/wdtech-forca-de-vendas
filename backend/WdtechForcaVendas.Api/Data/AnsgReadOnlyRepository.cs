@@ -267,7 +267,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             string venNome = fallbackVendedorNome;
             if (idVen > 0)
             {
-                const string venSql = "SELECT COALESCE(NULLIF(TRIM(fantasia), ''), razao) FROM public.fn_pes WHERE id_pes = @idVen LIMIT 1;";
+                const string venSql = "SELECT COALESCE(NULLIF(TRIM(fantasia), ''), razao) FROM public.fn_pes WHERE id_pes = @idVen AND vendedor = 'SIM' LIMIT 1;";
                 await using var cmd = new NpgsqlCommand(venSql, conn, tx);
                 cmd.Parameters.AddWithValue("@idVen", idVen);
                 var val = await cmd.ExecuteScalarAsync(ct) as string;
