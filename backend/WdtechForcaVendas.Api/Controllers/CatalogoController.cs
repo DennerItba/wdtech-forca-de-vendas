@@ -146,4 +146,11 @@ public sealed class CatalogoController(AnsgReadOnlyRepository ansgRepo, LocalOpe
         var effectivePdv = idPdv ?? localDb.GetErpConfig().EstacaoId;
         return Ok(await ansgRepo.GetFormasPagamentoAsync(ct, effectivePdv));
     }
+
+    [HttpGet("saldo-flex")]
+    public async Task<ActionResult<SaldoFlexStatusDto>> GetSaldoFlex(CancellationToken ct = default)
+    {
+        var (idEmp, _, _) = GetScope();
+        return Ok(await ansgRepo.GetSaldoFlexStatusAsync(idEmp, ct));
+    }
 }

@@ -75,6 +75,8 @@ export interface DashboardData {
   modoIntegracao: string;
   serieUltimos7Dias: DailySalesPoint[];
   clientesAtendidosMes?: number;
+  clientesSemCompraRecente?: number;
+  pedidosFaturadosMes?: number;
 }
 
 export interface Cliente {
@@ -156,10 +158,77 @@ export interface ErpPedidoPgto {
   vrPgto: number;
 }
 
+export interface DocumentoFiscalPedido {
+  tipoDocumento: 'NF-e' | 'NFC-e' | string;
+  numero: string;
+  serie?: string | null;
+  modelo?: string | null;
+  dataEmissao?: string | null;
+  valorTotal: number;
+  chaveAcesso?: string | null;
+  situacaoFiscal: string;
+}
+
 export interface ErpPedidoDetalhe {
   cabecalho: ErpPedidoResumo;
   itens: ErpPedidoItem[];
   pagamentos: ErpPedidoPgto[];
+  documentosFiscais?: DocumentoFiscalPedido[] | null;
+}
+
+export interface TituloReceber {
+  idTitulo: number;
+  idCli: number;
+  clienteNome: string;
+  nroDocumento?: string | null;
+  nroPedido?: string | null;
+  parcelaNro: number;
+  parcelaQtde: number;
+  dataEmissao?: string | null;
+  dataVencimento?: string | null;
+  valorTitulo: number;
+  valorDesconto: number;
+  nossoNumero?: string | null;
+  situacao: 'VENCIDO' | 'A_VENCER' | string;
+  diasAtraso: number;
+}
+
+export interface ResumoFinanceiroCarteira {
+  totalAReceber: number;
+  totalVencido: number;
+  totalAVencer: number;
+  clientesInadimplentes: number;
+  totalTitulosAbertos: number;
+  titulos: TituloReceber[];
+}
+
+export interface SaldoFlexStatus {
+  supported: boolean;
+  saldoDisponivel?: number | null;
+  verbaTotal?: number | null;
+  realizado?: number | null;
+  message: string;
+}
+
+export interface VisitaComercial {
+  id: number;
+  operationUuid: string;
+  idEmp: number;
+  idVen: number;
+  idCli: number;
+  clienteNome: string;
+  status: 'agendada' | 'em_atendimento' | 'concluida' | 'cancelada' | string;
+  agendadaParaUtc?: string | null;
+  checkinAtUtc?: string | null;
+  checkinLat?: number | null;
+  checkinLng?: number | null;
+  checkoutAtUtc?: string | null;
+  checkoutLat?: number | null;
+  checkoutLng?: number | null;
+  observacoes?: string | null;
+  pedidoUuid?: string | null;
+  createdAtUtc: string;
+  updatedAtUtc: string;
 }
 
 export interface Produto {

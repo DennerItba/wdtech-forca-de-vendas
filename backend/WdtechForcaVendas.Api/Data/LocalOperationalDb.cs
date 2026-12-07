@@ -164,6 +164,30 @@ public sealed class LocalOperationalDb
 
             CREATE INDEX IF NOT EXISTS idx_integration_attempts_emp
                 ON integration_attempts(id_emp, id DESC);
+
+            CREATE TABLE IF NOT EXISTS commercial_visits (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                operation_uuid TEXT NOT NULL UNIQUE,
+                id_emp INTEGER NOT NULL,
+                id_ven INTEGER NOT NULL,
+                id_cli INTEGER NOT NULL,
+                cliente_nome TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'agendada',
+                agendada_para_utc TEXT NULL,
+                checkin_at_utc TEXT NULL,
+                checkin_lat REAL NULL,
+                checkin_lng REAL NULL,
+                checkout_at_utc TEXT NULL,
+                checkout_lat REAL NULL,
+                checkout_lng REAL NULL,
+                observacoes TEXT NULL,
+                pedido_uuid TEXT NULL,
+                created_at_utc TEXT NOT NULL,
+                updated_at_utc TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_commercial_visits_scope
+                ON commercial_visits(id_emp, id_ven, id DESC);
             """;
         cmd.ExecuteNonQuery();
 
@@ -1158,4 +1182,174 @@ public sealed class LocalOperationalDb
             SyncedAtUtc: r.IsDBNull(22) ? null : DateTime.Parse(r.GetString(22)).ToUniversalTime(),
             Pagamentos: payments);
     }
+
+    public IReadOnlyList<VisitaComercialDto> ListVisitas(
+        long idEmp,
+        bool isPrivileged,
+        long idVen,
+        long? idCliFilter = null,
+        string? statusFilter = null,
+        int limit = 100)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        var clauses = new List<string> { "id_emp = $emp" };
+        cmd.Parameters.AddWithValue("$emp", idEmp);
+        if (!isPrivileged)
+        {
+            clauses.Add("id_ven = $ven");
+            cmd.Parameters.AddWithValue("$ven", idVen);
+        }
+        if (idCliFilter.HasValue && idCliFilter.Value > 0)
+        {
+            clauses.Add("id_cli = $cli");
+            cmd.Parameters.AddWithValue("$cli", idCliFilter.Value);
+        }
+        if (!string.IsNullOrWhiteSpace(statusFilter))
+        {
+            clauses.Add("status = $st");
+            cmd.Parameters.AddWithValue("$st", statusFilter.Trim().ToLowerInvariant());
+        }
+        cmd.CommandText = $"""
+            SELECT id, operation_uuid, id_emp, id_ven, id_cli, cliente_nome, status,
+                   agendada_para_utc, checkin_at_utc, checkin_lat, checkin_lng,
+                   checkout_at_utc, checkout_lat, checkout_lng, observacoes, pedido_uuid,
+                   created_at_utc, updated_at_utc
+              FROM commercial_visits
+             WHERE {string.Join(" AND ", clauses)}
+             ORDER BY COALESCE(checkin_at_utc, agendada_para_utc, created_at_utc) DESC
+             LIMIT $lim;
+            """;
+        cmd.Parameters.AddWithValue("$lim", Math.Clamp(limit, 1, 200));
+        var list = new List<VisitaComercialDto>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+            list.Add(MapVisita(r));
+        return list;
+    }
+
+    public VisitaComercialDto CreateVisita(long idEmp, long idVen, CreateVisitaRequest req)
+    {
+        var now = DateTime.UtcNow.ToString("O");
+        var uuid = string.IsNullOrWhiteSpace(req.OperationUuid) ? Guid.NewGuid().ToString() : req.OperationUuid.Trim();
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO commercial_visits (
+                operation_uuid, id_emp, id_ven, id_cli, cliente_nome, status,
+                agendada_para_utc, observacoes, created_at_utc, updated_at_utc
+            ) VALUES (
+                $uuid, $emp, $ven, $cli, $nome, 'agendada',
+                $agend, $obs, $now, $now
+            )
+            ON CONFLICT(operation_uuid) DO UPDATE SET
+                observacoes = COALESCE(excluded.observacoes, commercial_visits.observacoes),
+                updated_at_utc = excluded.updated_at_utc;
+            SELECT id, operation_uuid, id_emp, id_ven, id_cli, cliente_nome, status,
+                   agendada_para_utc, checkin_at_utc, checkin_lat, checkin_lng,
+                   checkout_at_utc, checkout_lat, checkout_lng, observacoes, pedido_uuid,
+                   created_at_utc, updated_at_utc
+              FROM commercial_visits WHERE operation_uuid = $uuid LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("$uuid", uuid);
+        cmd.Parameters.AddWithValue("$emp", idEmp);
+        cmd.Parameters.AddWithValue("$ven", idVen);
+        cmd.Parameters.AddWithValue("$cli", req.IdCli);
+        cmd.Parameters.AddWithValue("$nome", req.ClienteNome.Trim());
+        cmd.Parameters.AddWithValue("$agend", req.AgendadaParaUtc.HasValue ? req.AgendadaParaUtc.Value.ToUniversalTime().ToString("O") : DBNull.Value);
+        cmd.Parameters.AddWithValue("$obs", (object?)req.Observacoes ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$now", now);
+        using var r = cmd.ExecuteReader();
+        r.Read();
+        return MapVisita(r);
+    }
+
+    public VisitaComercialDto? CheckInVisita(long id, long idEmp, bool isPrivileged, long idVen, CheckInOutVisitaRequest req)
+    {
+        var now = DateTime.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            UPDATE commercial_visits
+               SET status = 'em_atendimento',
+                   checkin_at_utc = COALESCE(checkin_at_utc, $now),
+                   checkin_lat = COALESCE($lat, checkin_lat),
+                   checkin_lng = COALESCE($lng, checkin_lng),
+                   observacoes = COALESCE($obs, observacoes),
+                   updated_at_utc = $now
+             WHERE id = $id AND id_emp = $emp {(isPrivileged ? "" : "AND id_ven = $ven")};
+            SELECT id, operation_uuid, id_emp, id_ven, id_cli, cliente_nome, status,
+                   agendada_para_utc, checkin_at_utc, checkin_lat, checkin_lng,
+                   checkout_at_utc, checkout_lat, checkout_lng, observacoes, pedido_uuid,
+                   created_at_utc, updated_at_utc
+              FROM commercial_visits
+             WHERE id = $id AND id_emp = $emp {(isPrivileged ? "" : "AND id_ven = $ven")}
+             LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$emp", idEmp);
+        if (!isPrivileged) cmd.Parameters.AddWithValue("$ven", idVen);
+        cmd.Parameters.AddWithValue("$now", now);
+        cmd.Parameters.AddWithValue("$lat", req.Latitude.HasValue ? req.Latitude.Value : DBNull.Value);
+        cmd.Parameters.AddWithValue("$lng", req.Longitude.HasValue ? req.Longitude.Value : DBNull.Value);
+        cmd.Parameters.AddWithValue("$obs", string.IsNullOrWhiteSpace(req.Observacoes) ? DBNull.Value : req.Observacoes.Trim());
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? MapVisita(r) : null;
+    }
+
+    public VisitaComercialDto? CheckOutVisita(long id, long idEmp, bool isPrivileged, long idVen, CheckInOutVisitaRequest req)
+    {
+        var now = DateTime.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            UPDATE commercial_visits
+               SET status = 'concluida',
+                   checkin_at_utc = COALESCE(checkin_at_utc, $now),
+                   checkout_at_utc = $now,
+                   checkout_lat = COALESCE($lat, checkout_lat),
+                   checkout_lng = COALESCE($lng, checkout_lng),
+                   observacoes = COALESCE($obs, observacoes),
+                   pedido_uuid = COALESCE($ped, pedido_uuid),
+                   updated_at_utc = $now
+             WHERE id = $id AND id_emp = $emp {(isPrivileged ? "" : "AND id_ven = $ven")};
+            SELECT id, operation_uuid, id_emp, id_ven, id_cli, cliente_nome, status,
+                   agendada_para_utc, checkin_at_utc, checkin_lat, checkin_lng,
+                   checkout_at_utc, checkout_lat, checkout_lng, observacoes, pedido_uuid,
+                   created_at_utc, updated_at_utc
+              FROM commercial_visits
+             WHERE id = $id AND id_emp = $emp {(isPrivileged ? "" : "AND id_ven = $ven")}
+             LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$emp", idEmp);
+        if (!isPrivileged) cmd.Parameters.AddWithValue("$ven", idVen);
+        cmd.Parameters.AddWithValue("$now", now);
+        cmd.Parameters.AddWithValue("$lat", req.Latitude.HasValue ? req.Latitude.Value : DBNull.Value);
+        cmd.Parameters.AddWithValue("$lng", req.Longitude.HasValue ? req.Longitude.Value : DBNull.Value);
+        cmd.Parameters.AddWithValue("$obs", string.IsNullOrWhiteSpace(req.Observacoes) ? DBNull.Value : req.Observacoes.Trim());
+        cmd.Parameters.AddWithValue("$ped", string.IsNullOrWhiteSpace(req.PedidoUuid) ? DBNull.Value : req.PedidoUuid.Trim());
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? MapVisita(r) : null;
+    }
+
+    private static VisitaComercialDto MapVisita(SqliteDataReader r) => new(
+        Id: r.GetInt64(0),
+        OperationUuid: r.GetString(1),
+        IdEmp: r.GetInt64(2),
+        IdVen: r.GetInt64(3),
+        IdCli: r.GetInt64(4),
+        ClienteNome: r.GetString(5),
+        Status: r.GetString(6),
+        AgendadaParaUtc: r.IsDBNull(7) ? null : DateTime.Parse(r.GetString(7)).ToUniversalTime(),
+        CheckinAtUtc: r.IsDBNull(8) ? null : DateTime.Parse(r.GetString(8)).ToUniversalTime(),
+        CheckinLat: r.IsDBNull(9) ? null : r.GetDouble(9),
+        CheckinLng: r.IsDBNull(10) ? null : r.GetDouble(10),
+        CheckoutAtUtc: r.IsDBNull(11) ? null : DateTime.Parse(r.GetString(11)).ToUniversalTime(),
+        CheckoutLat: r.IsDBNull(12) ? null : r.GetDouble(12),
+        CheckoutLng: r.IsDBNull(13) ? null : r.GetDouble(13),
+        Observacoes: r.IsDBNull(14) ? null : r.GetString(14),
+        PedidoUuid: r.IsDBNull(15) ? null : r.GetString(15),
+        CreatedAtUtc: DateTime.Parse(r.GetString(16)).ToUniversalTime(),
+        UpdatedAtUtc: DateTime.Parse(r.GetString(17)).ToUniversalTime());
 }

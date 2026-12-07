@@ -4,10 +4,13 @@ import {
   Building2,
   ChevronDown,
   ClipboardList,
+  Clock,
+  DollarSign,
   Download,
   Home,
   Info,
   LogOut,
+  MapPin,
   Monitor,
   Moon,
   Package,
@@ -28,22 +31,26 @@ import { Badge, Button } from '@/components/ui/primitives';
 import { api, clearSession, getStoredToken, getStoredUser } from '@/lib/api';
 import {
   cacheCatalogSnapshot,
+  getLastSyncTimestamp,
   loadCartFromIdb,
   loadCatalogSnapshot,
   saveCartToIdb,
   saveOfflineOrder,
+  setOfflineUserScope,
 } from '@/lib/indexedDb';
 import { generateUuid } from '@/lib/utils';
 import { AdminAreaPage } from '@/pages/AdminAreaPage';
 import { ClientesPage } from '@/pages/ClientesPage';
 import { DashboardPage } from '@/pages/DashboardPage';
+import { FinanceiroPage } from '@/pages/FinanceiroPage';
 import { LoginPage } from '@/pages/LoginPage';
 import { MetasPage } from '@/pages/MetasPage';
 import { MeusPedidosPage } from '@/pages/MeusPedidosPage';
 import { ProdutosPage } from '@/pages/ProdutosPage';
 import { SincronizacaoPage } from '@/pages/SincronizacaoPage';
 import { SobrePage } from '@/pages/SobrePage';
-import type { CartState, Cliente, FormaPagamento, LocalOrder, Produto, UserProfile } from '@/types/api';
+import { VisitasPage } from '@/pages/VisitasPage';
+import type { CartState, Cliente, ErpPedidoDetalhe, FormaPagamento, LocalOrder, Produto, UserProfile } from '@/types/api';
 
 type TabKey =
   | 'inicio'
@@ -51,6 +58,8 @@ type TabKey =
   | 'carteira'
   | 'catalogo'
   | 'meus-pedidos'
+  | 'financeiro'
+  | 'visitas'
   | 'metas'
   | 'sincronizacao'
   | 'carrinho'
@@ -85,6 +94,7 @@ export default function App() {
   const [showSplash, setShowSplash] = useState(true);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
 
   useEffect(() => {
     const t = setTimeout(() => setShowSplash(false), 600);
@@ -133,12 +143,16 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    setOfflineUserScope(user?.idEmp, user?.idVen, user?.id);
+    if (!user) return;
     loadCartFromIdb()
       .then((saved) => {
         if (saved && saved.operationUuid) setCart(saved);
+        else setCart(createEmptyCart());
       })
       .catch(() => {});
-  }, []);
+    getLastSyncTimestamp().then(setLastSyncAt).catch(() => {});
+  }, [user]);
 
   const updateCart = (updater: (prev: CartState) => CartState) => {
     setCart((prev) => {
@@ -389,12 +403,62 @@ export default function App() {
     ? `${ctx.estacaoTipo ?? 'DAV'} #${ctx.estacaoNro ?? ctx.idPdv} (${ctx.estacaoNome ?? ''})`
     : 'Estação não vinculada';
 
+  const handleDuplicateErpOrder = (detail: ErpPedidoDetalhe) => {
+    const cab = detail.cabecalho;
+    const duplicated: CartState = {
+      operationUuid: generateUuid(),
+      cliente: {
+        idCli: cab.idCli,
+        razao: cab.clienteNome,
+        fantasia: cab.clienteNome,
+        limiteCreditoConvenio: 0,
+        limiteCreditoCheque: 0,
+        crediarioLiberado: true,
+        bloqueado: false,
+      },
+      tipo:
+        cab.tipo === 'ORC'
+          ? 'ORC'
+          : cab.tipo === 'DAV-OS'
+            ? 'DAV-OS'
+            : cab.tipo === 'PRE'
+              ? 'PRE'
+              : 'DAV',
+      idPgto: detail.pagamentos[0]?.idPgto ?? null,
+      pgtoDescricao: detail.pagamentos.map((p) => p.descricao).join(' + '),
+      parcelas: 1,
+      pagamentos: detail.pagamentos.map((p) => ({
+        idPgto: p.idPgto,
+        descricao: p.descricao,
+        valor: p.vrPgto,
+        parcelas: 1,
+      })),
+      observacoes: '',
+      itens: detail.itens.map((it) => ({
+        idProd: it.idProd,
+        descricao: it.descricao,
+        unidade: it.unidade,
+        quantidade: it.qtde,
+        precoUnitario: it.vrVenda,
+        descontoPct: it.perDesconto,
+        descontoMaximoPermitidoPct: Math.max(it.perDesconto, 100),
+        usaAtacado: false,
+      })),
+    };
+    setCart(duplicated);
+    saveCartToIdb(duplicated).catch(() => {});
+    setTab('novo-pedido');
+    showToast('Pedido duplicado com nova identificação. Revalide antes de enviar.');
+  };
+
   const commercialMenu: { key: TabKey; label: string; shortLabel: string; icon: typeof Home }[] = [
     { key: 'inicio', label: 'Início', shortLabel: 'Início', icon: Home },
     { key: 'novo-pedido', label: 'Novo Pedido', shortLabel: 'Pedido', icon: PlusCircle },
     { key: 'carteira', label: 'Minha Carteira', shortLabel: 'Clientes', icon: Users },
-    { key: 'catalogo', label: 'Catálogo de Produtos', shortLabel: 'Catálogo', icon: Package },
+    { key: 'catalogo', label: 'Produtos', shortLabel: 'Produtos', icon: Package },
     { key: 'meus-pedidos', label: 'Meus Pedidos', shortLabel: 'Pedidos', icon: ClipboardList },
+    { key: 'financeiro', label: 'Financeiro', shortLabel: 'Financ.', icon: DollarSign },
+    { key: 'visitas', label: 'Visitas Comerciais', shortLabel: 'Visitas', icon: MapPin },
     { key: 'metas', label: 'Metas e Desempenho', shortLabel: 'Metas', icon: Target },
     { key: 'sincronizacao', label: 'Sincronização', shortLabel: 'Sync', icon: RefreshCw },
   ];
@@ -438,8 +502,11 @@ export default function App() {
               <Monitor className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
               <div className="leading-tight">
                 <p className="max-w-[160px] truncate font-bold text-[#E8EDF5]">{estacaoLabel}</p>
-                <p className="text-[10px] text-[#E8EDF5]/65">
-                  {ctx?.idPdv ? `ID_PDV #${ctx.idPdv}` : 'Config. ANSG'}
+                <p className="flex items-center gap-1 text-[10px] text-[#E8EDF5]/65">
+                  <Clock className="h-2.5 w-2.5" />
+                  {lastSyncAt
+                    ? `Sync ${new Date(lastSyncAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
+                    : 'Aguardando sync'}
                 </p>
               </div>
             </div>
@@ -658,7 +725,32 @@ export default function App() {
             />
           )}
 
-          {tab === 'meus-pedidos' && <MeusPedidosPage isOnline={isOnline} onEditOrder={handleEditOrder} />}
+          {tab === 'meus-pedidos' && (
+            <MeusPedidosPage
+              isOnline={isOnline}
+              onEditOrder={handleEditOrder}
+              onDuplicateOrder={handleDuplicateErpOrder}
+            />
+          )}
+
+          {tab === 'financeiro' && <FinanceiroPage isOnline={isOnline} />}
+
+          {tab === 'visitas' && (
+            <VisitasPage
+              isOnline={isOnline}
+              onStartOrderForClient={(idCli, clienteNome) => {
+                handleSelectClient({
+                  idCli,
+                  razao: clienteNome,
+                  fantasia: clienteNome,
+                  limiteCreditoConvenio: 0,
+                  limiteCreditoCheque: 0,
+                  crediarioLiberado: true,
+                  bloqueado: false,
+                });
+              }}
+            />
+          )}
 
           {tab === 'sincronizacao' && (
             <SincronizacaoPage

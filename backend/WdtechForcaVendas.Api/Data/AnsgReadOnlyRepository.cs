@@ -611,6 +611,52 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     points.Add(new DailySalesPointDto(d.ToString("dd/MM"), r.GetDecimal(1), Convert.ToInt32(r.GetInt64(2))));
                 }
             }
+            const string faturadosSql = """
+                SELECT COUNT(*)
+                  FROM public.vnd_pedido
+                 WHERE id_emp = @idEmp
+                   AND COALESCE(cnc, 'NAO') = 'NAO'
+                   AND status = 'FECHADO'
+                   AND date_trunc('month', dt_venda) = date_trunc('month', CURRENT_DATE)
+                   AND (@idVen IS NULL OR id_ven = @idVen);
+                """;
+            int pedidosFaturadosMes = 0;
+            await using (var cmd = new NpgsqlCommand(faturadosSql, conn, tx))
+            {
+                cmd.Parameters.AddWithValue("@idEmp", idEmp);
+                AddNullableBigInt(cmd, "@idVen", idVenFilter);
+                var scalar = await cmd.ExecuteScalarAsync(ct);
+                if (scalar is not null && scalar != DBNull.Value)
+                    pedidosFaturadosMes = Convert.ToInt32(scalar);
+            }
+
+            const string semCompraSql = """
+                SELECT COUNT(*)
+                  FROM public.fn_pes p
+                  INNER JOIN public.fn_pes_tipo pt ON pt.id_pes = p.id_pes AND pt.tipo = 'CLI'
+                  LEFT JOIN public.fn_pes_fin f ON f.id_pes = p.id_pes AND f.id_emp = @idEmp
+                 WHERE COALESCE(p.id_tipo_situacao, 4) = 4
+                   AND (@idVen IS NULL OR f.id_pes_ven = @idVen)
+                   AND NOT EXISTS (
+                       SELECT 1
+                         FROM public.vnd_pedido vp
+                        WHERE vp.id_emp = @idEmp
+                          AND vp.id_cli = p.id_pes
+                          AND COALESCE(vp.cnc, 'NAO') = 'NAO'
+                          AND vp.status IN ('ABERTO', 'FECHADO')
+                          AND vp.dt_venda >= CURRENT_DATE - INTERVAL '30 days'
+                   );
+                """;
+            int clientesSemCompraRecente = 0;
+            await using (var cmd = new NpgsqlCommand(semCompraSql, conn, tx))
+            {
+                cmd.Parameters.AddWithValue("@idEmp", idEmp);
+                AddNullableBigInt(cmd, "@idVen", idVenFilter);
+                var scalar = await cmd.ExecuteScalarAsync(ct);
+                if (scalar is not null && scalar != DBNull.Value)
+                    clientesSemCompraRecente = Convert.ToInt32(scalar);
+            }
+
             points.Reverse();
             await tx.CommitAsync(ct);
 
@@ -632,7 +678,9 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 ErpWriteEnabled: appOptions.ErpWriteEnabled,
                 ModoIntegracao: appOptions.ErpWriteEnabled ? "ATIVO" : "SOMENTE_LEITURA_LOCAL",
                 SerieUltimos7Dias: points,
-                ClientesAtendidosMes: clientesAtendidosMes);
+                ClientesAtendidosMes: clientesAtendidosMes,
+                ClientesSemCompraRecente: clientesSemCompraRecente,
+                PedidosFaturadosMes: pedidosFaturadosMes);
         }
         catch
         {
@@ -1171,8 +1219,10 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             }
         }
 
+        var docsFiscais = await ReadDocumentosFiscaisInTxAsync(conn, tx, idEmp, idPedido.Trim(), ct);
+
         await tx.CommitAsync(ct);
-        return new ErpPedidoDetalheDto(header with { QtdeItens = itens.Count }, itens, pgtos);
+        return new ErpPedidoDetalheDto(header with { QtdeItens = itens.Count }, itens, pgtos, docsFiscais);
     }
 
     public async Task<PagedResult<ProdutoDto>> SearchProdutosAsync(
@@ -2010,5 +2060,296 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         {
             return new ErpOrderConfirmation(false, null, null, null);
         }
+    }
+
+    private static async Task<IReadOnlyList<DocumentoFiscalPedidoDto>> ReadDocumentosFiscaisInTxAsync(
+        NpgsqlConnection conn,
+        NpgsqlTransaction tx,
+        long idEmp,
+        string idPedido,
+        CancellationToken ct)
+    {
+        var docs = new List<DocumentoFiscalPedidoDto>();
+
+        const string nfeSql = """
+            SELECT COALESCE(d.nro_dcto, ''),
+                   d.serie,
+                   COALESCE(d.modelo, '55'),
+                   d.dt_emissao,
+                   COALESCE(NULLIF(d.vr_total_nfe_xml, 0), 0),
+                   d.chv_nfe,
+                   COALESCE(d.status, 'ABERTO')
+              FROM public.mv_ldcto_ref r
+              JOIN public.mv_ldcto d ON d.id_ldcto = r.id_ldcto
+             WHERE r.id_pedido = @idPedido
+               AND d.id_emp = @idEmp
+             ORDER BY d.dt_emissao DESC NULLS LAST;
+            """;
+        await using (var cmd = new NpgsqlCommand(nfeSql, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@idPedido", idPedido);
+            cmd.Parameters.AddWithValue("@idEmp", idEmp);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                var st = r.GetString(6).ToUpperInvariant();
+                var sit = st switch
+                {
+                    "FECHADO" or "AUTORIZADO" => "Autorizado",
+                    "CANCELADO" => "Cancelado",
+                    "REJEITADO" => "Rejeitado",
+                    _ => "Aguardando faturamento"
+                };
+                docs.Add(new DocumentoFiscalPedidoDto(
+                    TipoDocumento: "NF-e",
+                    Numero: r.GetString(0),
+                    Serie: r.IsDBNull(1) ? null : r.GetString(1),
+                    Modelo: r.IsDBNull(2) ? "55" : r.GetString(2),
+                    DataEmissao: r.IsDBNull(3) ? null : DateOnly.FromDateTime(r.GetDateTime(3)),
+                    ValorTotal: r.GetDecimal(4),
+                    ChaveAcesso: r.IsDBNull(5) ? null : r.GetString(5),
+                    SituacaoFiscal: sit));
+            }
+        }
+
+        const string nfceSql = """
+            SELECT COALESCE(c.nro_dcto::text, ''),
+                   c.nro_serie,
+                   c.dt_venda,
+                   COALESCE(c.vr_total, 0),
+                   COALESCE(c.status_nfc, ''),
+                   COALESCE(c.cnc, 'NAO')
+              FROM public.vnd_cupom_pedido cp
+              JOIN public.vnd_cupom c ON c.id_cupom = cp.id_cupom
+             WHERE cp.id_pedido = @idPedido
+               AND c.id_emp = @idEmp
+             ORDER BY c.dt_venda DESC NULLS LAST;
+            """;
+        await using (var cmd = new NpgsqlCommand(nfceSql, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@idPedido", idPedido);
+            cmd.Parameters.AddWithValue("@idEmp", idEmp);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                var statusNfc = r.GetString(4).ToUpperInvariant();
+                var cnc = r.GetString(5).ToUpperInvariant();
+                var sit = cnc == "SIM"
+                    ? "Cancelado"
+                    : statusNfc is "ENVIADO" or "AUTORIZADO"
+                        ? "Autorizado"
+                        : statusNfc.Contains("REJEIT")
+                            ? "Rejeitado"
+                            : "Documento disponível";
+                docs.Add(new DocumentoFiscalPedidoDto(
+                    TipoDocumento: "NFC-e",
+                    Numero: r.GetString(0),
+                    Serie: r.IsDBNull(1) ? null : r.GetString(1),
+                    Modelo: "65",
+                    DataEmissao: r.IsDBNull(2) ? null : DateOnly.FromDateTime(r.GetDateTime(2)),
+                    ValorTotal: r.GetDecimal(3),
+                    ChaveAcesso: null,
+                    SituacaoFiscal: sit));
+            }
+        }
+
+        return docs;
+    }
+
+    public async Task<IReadOnlyList<DocumentoFiscalPedidoDto>> GetDocumentosFiscaisPedidoAsync(
+        long idEmp,
+        string idPedido,
+        CancellationToken ct)
+    {
+        var (conn, tx) = await OpenReadOnlyAsync(ct);
+        await using var _c = conn;
+        await using var _t = tx;
+        var docs = await ReadDocumentosFiscaisInTxAsync(conn, tx, idEmp, idPedido.Trim(), ct);
+        await tx.CommitAsync(ct);
+        return docs;
+    }
+
+    public async Task<ResumoFinanceiroCarteiraDto> GetFinanceiroCarteiraAsync(
+        long idEmp,
+        long? idVenFilter,
+        long? idCliFilter,
+        string? search,
+        string? statusFilter,
+        int limit,
+        CancellationToken ct)
+    {
+        var (conn, tx) = await OpenReadOnlyAsync(ct);
+        await using var _c = conn;
+        await using var _t = tx;
+
+        const string summarySql = """
+            SELECT
+                COALESCE(SUM(t.vr_titulo), 0) AS total_receber,
+                COALESCE(SUM(CASE WHEN t.dt_vencimento < CURRENT_DATE THEN t.vr_titulo ELSE 0 END), 0) AS total_vencido,
+                COALESCE(SUM(CASE WHEN t.dt_vencimento >= CURRENT_DATE OR t.dt_vencimento IS NULL THEN t.vr_titulo ELSE 0 END), 0) AS total_avencer,
+                COUNT(DISTINCT CASE WHEN t.dt_vencimento < CURRENT_DATE THEN t.id_pes END) AS cli_inadimplentes,
+                COUNT(*) AS total_titulos
+            FROM public.fn_titulo t
+            LEFT JOIN public.fn_pes p ON p.id_pes = t.id_pes
+            LEFT JOIN public.fn_pes_fin f ON f.id_pes = t.id_pes AND f.id_emp = t.id_emp
+            WHERE t.id_emp = @idEmp
+              AND t.tipo = 'RECEBER'
+              AND t.id_tipo_situacao = 1
+              AND COALESCE(t.vr_titulo, 0) > 0
+              AND (@idVen IS NULL OR COALESCE(t.id_pes_vend, f.id_pes_ven) = @idVen)
+              AND (@idCli IS NULL OR t.id_pes = @idCli)
+              AND (@q IS NULL OR p.razao ILIKE @q OR COALESCE(p.fantasia, '') ILIKE @q OR COALESCE(t.nro_dcto, '') ILIKE @q);
+            """;
+
+        decimal totalAReceber = 0m, totalVencido = 0m, totalAVencer = 0m;
+        int clientesInadimplentes = 0, totalTitulos = 0;
+        var qParam = string.IsNullOrWhiteSpace(search) ? null : $"%{search.Trim()}%";
+
+        await using (var cmd = new NpgsqlCommand(summarySql, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@idEmp", idEmp);
+            AddNullableBigInt(cmd, "@idVen", idVenFilter);
+            AddNullableBigInt(cmd, "@idCli", idCliFilter);
+            AddNullableText(cmd, "@q", qParam);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            if (await r.ReadAsync(ct))
+            {
+                totalAReceber = r.GetDecimal(0);
+                totalVencido = r.GetDecimal(1);
+                totalAVencer = r.GetDecimal(2);
+                clientesInadimplentes = Convert.ToInt32(r.GetInt64(3));
+                totalTitulos = Convert.ToInt32(r.GetInt64(4));
+            }
+        }
+
+        const string listSql = """
+            SELECT
+                t.id_titulo,
+                t.id_pes,
+                COALESCE(NULLIF(TRIM(p.fantasia), ''), p.razao, 'Cliente #' || t.id_pes) AS cliente_nome,
+                t.nro_dcto,
+                t.nro_pedido,
+                COALESCE(t.parcela_nro, 1),
+                COALESCE(t.parcela_qtde, 1),
+                t.dt_emissao,
+                t.dt_vencimento,
+                COALESCE(t.vr_titulo, 0),
+                COALESCE(t.vr_desconto, 0),
+                t.nosso_numero
+            FROM public.fn_titulo t
+            LEFT JOIN public.fn_pes p ON p.id_pes = t.id_pes
+            LEFT JOIN public.fn_pes_fin f ON f.id_pes = t.id_pes AND f.id_emp = t.id_emp
+            WHERE t.id_emp = @idEmp
+              AND t.tipo = 'RECEBER'
+              AND t.id_tipo_situacao = 1
+              AND COALESCE(t.vr_titulo, 0) > 0
+              AND (@idVen IS NULL OR COALESCE(t.id_pes_vend, f.id_pes_ven) = @idVen)
+              AND (@idCli IS NULL OR t.id_pes = @idCli)
+              AND (@q IS NULL OR p.razao ILIKE @q OR COALESCE(p.fantasia, '') ILIKE @q OR COALESCE(t.nro_dcto, '') ILIKE @q)
+              AND (@st IS NULL
+                   OR (@st = 'VENCIDO' AND t.dt_vencimento < CURRENT_DATE)
+                   OR (@st = 'A_VENCER' AND (t.dt_vencimento >= CURRENT_DATE OR t.dt_vencimento IS NULL)))
+            ORDER BY t.dt_vencimento ASC NULLS LAST, t.id_titulo DESC
+            LIMIT @lim;
+            """;
+
+        var titulos = new List<TituloReceberDto>();
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var stNorm = string.IsNullOrWhiteSpace(statusFilter) ? null : statusFilter.Trim().ToUpperInvariant();
+
+        await using (var cmd = new NpgsqlCommand(listSql, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@idEmp", idEmp);
+            AddNullableBigInt(cmd, "@idVen", idVenFilter);
+            AddNullableBigInt(cmd, "@idCli", idCliFilter);
+            AddNullableText(cmd, "@q", qParam);
+            AddNullableText(cmd, "@st", stNorm is "VENCIDO" or "A_VENCER" ? stNorm : null);
+            cmd.Parameters.AddWithValue("@lim", Math.Clamp(limit, 1, 200));
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                var dtEmissao = r.IsDBNull(7) ? (DateOnly?)null : DateOnly.FromDateTime(r.GetDateTime(7));
+                var dtVenc = r.IsDBNull(8) ? (DateOnly?)null : DateOnly.FromDateTime(r.GetDateTime(8));
+                var isVencido = dtVenc.HasValue && dtVenc.Value < today;
+                var diasAtraso = isVencido ? Math.Max(0, today.DayNumber - dtVenc!.Value.DayNumber) : 0;
+                titulos.Add(new TituloReceberDto(
+                    IdTitulo: r.GetInt64(0),
+                    IdCli: r.GetInt64(1),
+                    ClienteNome: r.GetString(2),
+                    NroDocumento: r.IsDBNull(3) ? null : r.GetString(3),
+                    NroPedido: r.IsDBNull(4) ? null : r.GetString(4),
+                    ParcelaNro: Convert.ToInt32(r.GetInt64(5)),
+                    ParcelaQtde: Convert.ToInt32(r.GetInt64(6)),
+                    DataEmissao: dtEmissao,
+                    DataVencimento: dtVenc,
+                    ValorTitulo: r.GetDecimal(9),
+                    ValorDesconto: r.GetDecimal(10),
+                    NossoNumero: r.IsDBNull(11) ? null : r.GetString(11),
+                    Situacao: isVencido ? "VENCIDO" : "A_VENCER",
+                    DiasAtraso: diasAtraso));
+            }
+        }
+
+        await tx.CommitAsync(ct);
+        return new ResumoFinanceiroCarteiraDto(
+            TotalAReceber: totalAReceber,
+            TotalVencido: totalVencido,
+            TotalAVencer: totalAVencer,
+            ClientesInadimplentes: clientesInadimplentes,
+            TotalTitulosAbertos: totalTitulos,
+            Titulos: titulos);
+    }
+
+    public async Task<SaldoFlexStatusDto> GetSaldoFlexStatusAsync(long idEmp, CancellationToken ct)
+    {
+        try
+        {
+            var (conn, tx) = await OpenReadOnlyAsync(ct);
+            await using var _c = conn;
+            await using var _t = tx;
+            const string sql = """
+                SELECT COALESCE(SUM(vr_verba), 0), COALESCE(SUM(vr_realizado), 0), COUNT(*)
+                  FROM public.fn_verba_desconto
+                 WHERE id_emp = @idEmp
+                   AND ano = EXTRACT(YEAR FROM CURRENT_DATE)
+                   AND mes = EXTRACT(MONTH FROM CURRENT_DATE);
+                """;
+            await using var cmd = new NpgsqlCommand(sql, conn, tx);
+            cmd.Parameters.AddWithValue("@idEmp", idEmp);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            if (await r.ReadAsync(ct))
+            {
+                var verba = r.GetDecimal(0);
+                var realizado = r.GetDecimal(1);
+                var cnt = r.GetInt64(2);
+                await r.CloseAsync();
+                await tx.CommitAsync(ct);
+                if (cnt > 0)
+                {
+                    return new SaldoFlexStatusDto(
+                        Supported: true,
+                        SaldoDisponivel: Math.Max(0m, verba - realizado),
+                        VerbaTotal: verba,
+                        Realizado: realizado,
+                        Message: "Saldo Flex ativo conforme verba mensal configurada no Nereus.");
+                }
+            }
+            else
+            {
+                await r.CloseAsync();
+                await tx.CommitAsync(ct);
+            }
+        }
+        catch
+        {
+            // Mantém indisponível caso a tabela/regra não esteja habilitada
+        }
+
+        return new SaldoFlexStatusDto(
+            Supported: false,
+            SaldoDisponivel: null,
+            VerbaTotal: null,
+            Realizado: null,
+            Message: "Saldo Flex indisponível: nenhuma verba comercial ativa configurada no Nereus para o período atual.");
     }
 }

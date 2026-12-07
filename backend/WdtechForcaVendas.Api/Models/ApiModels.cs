@@ -91,7 +91,9 @@ public sealed record DashboardDto(
     bool ErpWriteEnabled,
     string ModoIntegracao,
     IReadOnlyList<DailySalesPointDto> SerieUltimos7Dias,
-    int ClientesAtendidosMes = 0);
+    int ClientesAtendidosMes = 0,
+    int ClientesSemCompraRecente = 0,
+    int PedidosFaturadosMes = 0);
 
 public sealed record DailySalesPointDto(
     string Data,
@@ -172,10 +174,85 @@ public sealed record ErpPedidoPgtoDto(
     string Descricao,
     decimal VrPgto);
 
+public sealed record DocumentoFiscalPedidoDto(
+    string TipoDocumento, // NF-e | NFC-e
+    string Numero,
+    string? Serie,
+    string? Modelo,
+    DateOnly? DataEmissao,
+    decimal ValorTotal,
+    string? ChaveAcesso,
+    string SituacaoFiscal); // Aguardando faturamento | Autorizado | Rejeitado | Cancelado | Documento disponível
+
 public sealed record ErpPedidoDetalheDto(
     ErpPedidoResumoDto Cabecalho,
     IReadOnlyList<ErpPedidoItemDto> Itens,
-    IReadOnlyList<ErpPedidoPgtoDto> Pagamentos);
+    IReadOnlyList<ErpPedidoPgtoDto> Pagamentos,
+    IReadOnlyList<DocumentoFiscalPedidoDto>? DocumentosFiscais = null);
+
+public sealed record TituloReceberDto(
+    long IdTitulo,
+    long IdCli,
+    string ClienteNome,
+    string? NroDocumento,
+    string? NroPedido,
+    int ParcelaNro,
+    int ParcelaQtde,
+    DateOnly? DataEmissao,
+    DateOnly? DataVencimento,
+    decimal ValorTitulo,
+    decimal ValorDesconto,
+    string? NossoNumero,
+    string Situacao, // VENCIDO | A_VENCER
+    int DiasAtraso);
+
+public sealed record ResumoFinanceiroCarteiraDto(
+    decimal TotalAReceber,
+    decimal TotalVencido,
+    decimal TotalAVencer,
+    int ClientesInadimplentes,
+    int TotalTitulosAbertos,
+    IReadOnlyList<TituloReceberDto> Titulos);
+
+public sealed record SaldoFlexStatusDto(
+    bool Supported,
+    decimal? SaldoDisponivel,
+    decimal? VerbaTotal,
+    decimal? Realizado,
+    string Message);
+
+public sealed record VisitaComercialDto(
+    long Id,
+    string OperationUuid,
+    long IdEmp,
+    long IdVen,
+    long IdCli,
+    string ClienteNome,
+    string Status, // agendada | em_atendimento | concluida | cancelada
+    DateTime? AgendadaParaUtc,
+    DateTime? CheckinAtUtc,
+    double? CheckinLat,
+    double? CheckinLng,
+    DateTime? CheckoutAtUtc,
+    double? CheckoutLat,
+    double? CheckoutLng,
+    string? Observacoes,
+    string? PedidoUuid,
+    DateTime CreatedAtUtc,
+    DateTime UpdatedAtUtc);
+
+public sealed record CreateVisitaRequest(
+    long IdCli,
+    string ClienteNome,
+    DateTime? AgendadaParaUtc,
+    string? Observacoes,
+    string? OperationUuid = null);
+
+public sealed record CheckInOutVisitaRequest(
+    double? Latitude,
+    double? Longitude,
+    string? Observacoes,
+    string? PedidoUuid = null);
 
 public sealed record ProdutoDto(
     long IdProd,

@@ -82,14 +82,14 @@ export function DashboardPage({
     {
       label: 'Clientes Atendidos',
       value: String(data.clientesAtendidosMes ?? 0),
-      sub: 'Clientes únicos no mês',
+      sub: `${data.clientesSemCompraRecente ?? 0} sem compra recente (30d)`,
       icon: Users,
       accent: 'from-emerald-500 to-teal-400',
     },
     {
       label: 'Pedidos Realizados',
       value: String(data.pedidosMes),
-      sub: `${data.pedidosDia} hoje • ${data.pedidosMes} no mês`,
+      sub: `${data.pedidosDia} hoje • ${data.pedidosFaturadosMes ?? 0} faturado(s) no mês`,
       icon: ShoppingBag,
       accent: 'from-indigo-500 to-[#00C8FF]',
     },

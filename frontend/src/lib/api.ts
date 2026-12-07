@@ -10,6 +10,7 @@ import type {
   ClientePermissoes,
   ContextoComercial,
   DashboardData,
+  DocumentoFiscalPedido,
   ErpDiagnostics,
   ErpPedidoDetalhe,
   ErpPedidoResumo,
@@ -23,9 +24,12 @@ import type {
   OrderRevalidationResult,
   PagedResult,
   Produto,
+  ResumoFinanceiroCarteira,
+  SaldoFlexStatus,
   SyncErrorLog,
   UpsertClientePayload,
   UserProfile,
+  VisitaComercial,
 } from '@/types/api';
 
 const TOKEN_KEY = 'wdtech_jwt_token';
@@ -259,6 +263,51 @@ export const api = {
   },
 
   getPagamentos: () => apiFetch<FormaPagamento[]>('/api/pagamentos'),
+
+  getSaldoFlex: () => apiFetch<SaldoFlexStatus>('/api/catalogo/saldo-flex'),
+
+  getFinanceiroCarteira: (q?: string, situacao?: string) => {
+    const qs = new URLSearchParams();
+    if (q) qs.set('q', q);
+    if (situacao) qs.set('situacao', situacao);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<ResumoFinanceiroCarteira>(`/api/financeiro/carteira${suffix}`);
+  },
+
+  getFinanceiroCliente: (idCli: number) =>
+    apiFetch<ResumoFinanceiroCarteira>(`/api/financeiro/cliente/${idCli}`),
+
+  getDocumentosPedido: (idPedido: string) =>
+    apiFetch<DocumentoFiscalPedido[]>(`/api/financeiro/documentos-pedido/${encodeURIComponent(idPedido)}`),
+
+  listarVisitas: (idCli?: number, status?: string) => {
+    const qs = new URLSearchParams();
+    if (idCli) qs.set('idCli', String(idCli));
+    if (status) qs.set('status', status);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<VisitaComercial[]>(`/api/visitas${suffix}`);
+  },
+
+  criarVisita: (body: { idCli: number; clienteNome: string; agendadaParaUtc?: string | null; observacoes?: string }) =>
+    apiFetch<VisitaComercial>('/api/visitas', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  checkInVisita: (id: number, body: { latitude?: number | null; longitude?: number | null; observacoes?: string }) =>
+    apiFetch<VisitaComercial>(`/api/visitas/${id}/checkin`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  checkOutVisita: (
+    id: number,
+    body: { latitude?: number | null; longitude?: number | null; observacoes?: string; pedidoUuid?: string | null }
+  ) =>
+    apiFetch<VisitaComercial>(`/api/visitas/${id}/checkout`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   revalidarPedido: (body: unknown) =>
     apiFetch<OrderRevalidationResult>('/api/pedidos/revalidar', {
