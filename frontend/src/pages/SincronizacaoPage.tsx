@@ -376,7 +376,7 @@ export function SincronizacaoPage({
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-muted)]">
                       <span className="inline-flex items-center gap-1">
                         <User className="h-3.5 w-3.5 text-[#00C8FF]" />
-                        {vendedorNome || `Vendedor #${order.idVen}`}
+                        {vendedorNome || 'Vendedor'}
                       </span>
                       <span className="inline-flex items-center gap-1">
                         <Calendar className="h-3.5 w-3.5 text-[#00C8FF]" />

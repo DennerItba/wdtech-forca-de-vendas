@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
-  BadgeCheck,
   CheckCircle2,
   FileText,
   Lock,
@@ -91,15 +90,14 @@ export function CartPanel({
     isOnline && debouncedSellerQuery.length > 0 && sellerSearchQuery.data
       ? sellerSearchQuery.data
       : vendedores;
-  const filteredVendedores = sellerSource.filter((v) => {
-    const q = sellerQuery.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      String(v.idVen).includes(q) ||
-      v.nome.toLowerCase().includes(q) ||
-      (v.fantasia ?? '').toLowerCase().includes(q)
-    );
-  });
+  const filteredVendedores = sellerSource
+    .filter((v) => {
+      const q = sellerQuery.trim().toLowerCase();
+      if (!q) return true;
+      return v.nome.toLowerCase().includes(q);
+    })
+    .slice()
+    .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
   const sellerBlockingReason =
     !cart.vendedor || cart.vendedor.idVen <= 0
       ? isPrivileged
@@ -394,15 +392,7 @@ export function CartPanel({
         {cart.vendedor ? (
           <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-elevated)]/70 p-2.5">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                <p className="truncate text-xs font-bold">
-                  #{cart.vendedor.idVen} — {cart.vendedor.nome}
-                </p>
-              </div>
-              <p className="mt-0.5 text-[10px] text-[var(--text-muted)]">
-                Vendedor ativo no Nereus (ID_VEN)
-              </p>
+              <p className="truncate text-xs font-bold">{cart.vendedor.nome}</p>
             </div>
             {(isPrivileged || vendedores.length > 1) && (
               <Button variant="ghost" size="sm" onClick={() => setSellerPickerOpen((o) => !o)}>
@@ -436,7 +426,7 @@ export function CartPanel({
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
               <Input
-                placeholder="Pesquisar vendedor por nome ou código..."
+                placeholder="Pesquisar vendedor pelo nome..."
                 value={sellerQuery}
                 onChange={(e) => setSellerQuery(e.target.value)}
                 className="h-8 pl-8 text-xs"
@@ -449,7 +439,7 @@ export function CartPanel({
                 </p>
               ) : (
                 filteredVendedores.map((v) => {
-                  const displayName = v.fantasia?.trim() || v.nome;
+                  const displayName = v.nome.trim();
                   const selected = cart.vendedor?.idVen === v.idVen;
                   return (
                     <button
@@ -469,12 +459,7 @@ export function CartPanel({
                           : 'hover:bg-[var(--bg-elevated)]'
                       }`}
                     >
-                      <span className="truncate">
-                        <span className="font-mono text-[11px] text-[var(--text-muted)] mr-1.5">
-                          #{v.idVen}
-                        </span>
-                        {displayName}
-                      </span>
+                      <span className="truncate">{displayName}</span>
                       {selected && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-sky-400" />}
                     </button>
                   );

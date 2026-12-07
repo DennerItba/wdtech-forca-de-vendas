@@ -236,7 +236,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     OR p.razao ILIKE @qLike
                     OR COALESCE(p.fantasia, '') ILIKE @qLike
                )
-             ORDER BY p.razao;
+             ORDER BY UPPER(TRIM(COALESCE(p.razao, '')));
             """;
 
         var list = new List<VendedorDto>();
@@ -256,6 +256,49 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         }
         await tx.CommitAsync(ct);
         return list;
+    }
+
+    public async Task<(bool Checked, bool IsActive, string? ActiveName)> ValidateActiveSellerAsync(long idVen, CancellationToken ct)
+    {
+        if (idVen <= 0)
+            return (true, false, null);
+
+        try
+        {
+            var (conn, tx) = await OpenReadOnlyAsync(ct);
+            await using var _c = conn;
+            await using var _t = tx;
+
+            const string sql = """
+                SELECT COALESCE(NULLIF(TRIM(p.razao), ''), TRIM(p.fantasia))
+                  FROM public.fn_pes p
+                 WHERE p.id_pes = @idVen
+                   AND p.id_tipo_situacao = 4
+                   AND (p.dt_demissao IS NULL OR p.dt_demissao > CURRENT_DATE)
+                   AND (
+                        COALESCE(UPPER(p.vendedor), 'NAO') = 'SIM'
+                        OR EXISTS (
+                            SELECT 1
+                              FROM public.fn_pes_tipo pt
+                             WHERE pt.id_pes = p.id_pes
+                               AND pt.tipo = 'VEN'
+                        )
+                   )
+                 LIMIT 1;
+                """;
+
+            await using var cmd = new NpgsqlCommand(sql, conn, tx);
+            cmd.Parameters.AddWithValue("@idVen", idVen);
+            var val = await cmd.ExecuteScalarAsync(ct) as string;
+            await tx.CommitAsync(ct);
+            return string.IsNullOrWhiteSpace(val)
+                ? (true, false, null)
+                : (true, true, val.Trim());
+        }
+        catch
+        {
+            return (false, false, null);
+        }
     }
 
     /// <summary>
@@ -331,7 +374,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             if (idVen > 0)
             {
                 const string venSql = """
-                    SELECT COALESCE(NULLIF(TRIM(p.fantasia), ''), p.razao)
+                    SELECT COALESCE(NULLIF(TRIM(p.razao), ''), TRIM(p.fantasia))
                       FROM public.fn_pes p
                      WHERE p.id_pes = @idVen
                        AND p.id_tipo_situacao = 4

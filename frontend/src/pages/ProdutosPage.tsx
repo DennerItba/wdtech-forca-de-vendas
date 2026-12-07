@@ -42,7 +42,10 @@ export function ProdutosPage({ mode = 'catalogo', cart, user, vendedores, pagame
     queryFn: () => api.getVendedores(sellerSearch || undefined),
     enabled: needsSeller && isOnline && !!sellerSearch.trim(),
   });
-  const sellerList = (sellerQuery.data ?? vendedores).filter(v => (v.nome + ' ' + (v.fantasia ?? '') + ' ' + v.idVen).toLowerCase().includes(sellerSearch.toLowerCase())).slice().sort((a,b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  const sellerList = (sellerQuery.data ?? vendedores)
+    .filter(v => v.nome.toLowerCase().includes(sellerSearch.trim().toLowerCase()))
+    .slice()
+    .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
   const products = useQuery({
     queryKey: ['produtos-simples', user.id, user.idEmp, q, page],
     enabled: isOnline && !needsSeller && (mode === 'catalogo' || pickerOpen),
@@ -63,7 +66,7 @@ export function ProdutosPage({ mode = 'catalogo', cart, user, vendedores, pagame
     <h1 className="text-xl font-semibold">Selecione o vendedor</h1>
     <Input placeholder="Nome do vendedor" value={sellerSearch} onChange={e => setSellerSearch(e.target.value)} />
     <Card className="divide-y divide-[var(--border-subtle)]">
-      {sellerList.map(v => <button key={v.idVen} className="block w-full px-3 py-3 text-left text-sm" onClick={() => onUpdateCart(prev => ({...prev, vendedor: {idVen:v.idVen, nome:v.fantasia?.trim() || v.nome}}))}>{v.fantasia?.trim() || v.nome}</button>)}
+      {sellerList.map(v => <button key={v.idVen} className="block w-full px-3 py-3 text-left text-sm" onClick={() => onUpdateCart(prev => ({...prev, vendedor: {idVen:v.idVen, nome:v.nome.trim()}}))}>{v.nome.trim()}</button>)}
       {!sellerList.length && <p className="p-3 text-sm">Nenhum vendedor autorizado encontrado. Verifique o vínculo do usuário.</p>}
     </Card>
   </section>;

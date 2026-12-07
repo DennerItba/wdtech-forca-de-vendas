@@ -218,14 +218,21 @@ export default function App() {
   useEffect(() => {
     if (!user || vendedores.length === 0) return;
     setCart((prev) => {
-      if (prev.vendedor && vendedores.some((v) => v.idVen === prev.vendedor!.idVen)) {
-        return prev;
+      if (prev.vendedor) {
+        const activeMatch = vendedores.find((v) => v.idVen === prev.vendedor!.idVen);
+        if (activeMatch) {
+          const cleanName = activeMatch.nome.trim();
+          if (prev.vendedor.nome === cleanName) return prev;
+          const updated: CartState = { ...prev, vendedor: { idVen: activeMatch.idVen, nome: cleanName } };
+          saveCartToIdb(updated).catch(() => {});
+          return updated;
+        }
       }
       const linked = user.idVen > 0 ? vendedores.find((v) => v.idVen === user.idVen) : undefined;
       if (linked) {
         const next: CartState = {
           ...prev,
-          vendedor: { idVen: linked.idVen, nome: linked.fantasia?.trim() || linked.nome },
+          vendedor: { idVen: linked.idVen, nome: linked.nome.trim() },
         };
         saveCartToIdb(next).catch(() => {});
         return next;
@@ -291,7 +298,7 @@ export default function App() {
     updateCart(() => ({
       operationUuid: order.operationUuid,
       vendedor: matchedVen
-        ? { idVen: matchedVen.idVen, nome: matchedVen.fantasia?.trim() || matchedVen.nome }
+        ? { idVen: matchedVen.idVen, nome: matchedVen.nome.trim() }
         : null,
       idOpe: order.idOpe ?? null,
       cliente: {
@@ -470,10 +477,8 @@ export default function App() {
 
   const isPrivileged = user.role === 'Admin' || user.role === 'Gerente';
   const ctx = contextoQuery.data;
-  const empresaNome = ctx?.empresaFantasia ?? `Empresa #${user.idEmp}`;
-  const empresaCod = ctx?.idEmp ?? user.idEmp;
+  const empresaNome = ctx?.empresaFantasia ?? '';
   const vendedorNome = ctx?.vendedorNome ?? user.nome;
-  const vendedorCod = ctx?.idVen ?? user.idVen;
 
   const handleDuplicateErpOrder = (detail: ErpPedidoDetalhe) => {
     const cab = detail.cabecalho;
@@ -481,7 +486,7 @@ export default function App() {
     const duplicated: CartState = {
       operationUuid: generateUuid(),
       vendedor: matchedVen
-        ? { idVen: matchedVen.idVen, nome: matchedVen.fantasia?.trim() || matchedVen.nome }
+        ? { idVen: matchedVen.idVen, nome: matchedVen.nome.trim() }
         : cart.vendedor ?? null,
       cliente: {
         idCli: cab.idCli,
@@ -584,12 +589,7 @@ export default function App() {
                 <div className="absolute right-0 z-50 mt-2 w-64 rounded-2xl border border-[#00C8FF]/25 bg-[#081126] p-2 text-xs text-[#E8EDF5] shadow-2xl animate-fade-in">
                   <div className="border-b border-white/10 px-3 py-2.5">
                     <p className="font-bold text-sm">{vendedorNome}</p>
-                    <p className="text-[11px] text-[#00C8FF]">
-                      {empresaNome} • Emp #{empresaCod}
-                    </p>
-                    <p className="text-[11px] text-[#E8EDF5]/65">
-                      {user.role} • Vendedor #{vendedorCod}
-                    </p>
+                    <p className="text-[11px] text-[#00C8FF]">{empresaNome}</p>
                   </div>
 
                   <div className="py-1 space-y-0.5">

@@ -12,14 +12,15 @@ namespace WdtechForcaVendas.Api.Controllers;
 public sealed class AuthController(
     LocalOperationalDb localDb,
     JwtTokenService jwtService,
-    LoginRateLimiter rateLimiter) : ControllerBase
+    LoginRateLimiter rateLimiter,
+    AnsgReadOnlyRepository? ansgRepo = null) : ControllerBase
 {
     private string GetClientIp()
         => HttpContext.Connection.RemoteIpAddress?.ToString() ?? "local";
 
     [HttpPost("login")]
     [AllowAnonymous]
-    public ActionResult<LoginResponse> Login([FromBody] LoginRequest request)
+    public async Task<ActionResult<LoginResponse>> Login([FromBody] LoginRequest request, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrWhiteSpace(request.Password))
             return BadRequest(new { message = "Usuário e senha são obrigatórios." });
@@ -47,14 +48,33 @@ public sealed class AuthController(
             return Unauthorized(new { message = "Usuário ou senha inválidos." });
         }
 
+        var isPrivileged = user.Role is "Admin" or "Gerente";
+        var effectiveNome = user.Nome;
+        if (!isPrivileged && ansgRepo is not null)
+        {
+            var (checkedErp, isActiveSeller, activeSellerName) = await ansgRepo.ValidateActiveSellerAsync(user.IdVen, ct);
+            if (user.IdVen <= 0 || (checkedErp && !isActiveSeller))
+            {
+                localDb.AddAudit(user.Username, user.Role, user.IdEmp, user.IdVen, "LOGIN_INACTIVE_SELLER", "auth",
+                    "Login bloqueado: vendedor inativo ou sem vínculo ativo no Nereus (ID_TIPO_SITUACAO = 4).");
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    message = "Vendedor inativo ou sem vínculo ativo no Nereus. Contate o administrador."
+                });
+            }
+            if (checkedErp && isActiveSeller && !string.IsNullOrWhiteSpace(activeSellerName))
+                effectiveNome = activeSellerName;
+        }
+
         rateLimiter.Reset(rateKey);
-        var (token, expiresAt) = jwtService.GenerateToken(user);
+        var effectiveUser = effectiveNome == user.Nome ? user : user with { Nome = effectiveNome };
+        var (token, expiresAt) = jwtService.GenerateToken(effectiveUser);
         localDb.AddAudit(user.Username, user.Role, user.IdEmp, user.IdVen, "LOGIN_SUCCESS", "auth", "Sessão iniciada");
 
         return Ok(new LoginResponse(
             token,
             expiresAt,
-            new UserProfileDto(user.Id, user.Username, user.Nome, user.Role, user.IdVen, user.IdEmp)));
+            new UserProfileDto(user.Id, user.Username, effectiveNome, user.Role, user.IdVen, user.IdEmp)));
     }
 
     [HttpGet("me")]
