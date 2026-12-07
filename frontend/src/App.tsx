@@ -1,17 +1,14 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Building2,
   ChevronDown,
   ClipboardList,
-  Clock,
   DollarSign,
   Download,
   Home,
   Info,
   LogOut,
   MapPin,
-  Monitor,
   Moon,
   Package,
   PlusCircle,
@@ -20,7 +17,6 @@ import {
   ShoppingCart,
   Sun,
   Target,
-  User as UserIcon,
   Users,
   Wifi,
   WifiOff,
@@ -31,7 +27,6 @@ import { Badge, Button } from '@/components/ui/primitives';
 import { api, clearSession, getStoredToken, getStoredUser } from '@/lib/api';
 import {
   cacheCatalogSnapshot,
-  getLastSyncTimestamp,
   loadCartFromIdb,
   loadCatalogSnapshot,
   saveCartToIdb,
@@ -94,7 +89,6 @@ export default function App() {
   const [showSplash, setShowSplash] = useState(true);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
 
   useEffect(() => {
     const t = setTimeout(() => setShowSplash(false), 600);
@@ -151,7 +145,6 @@ export default function App() {
         else setCart(createEmptyCart());
       })
       .catch(() => {});
-    getLastSyncTimestamp().then(setLastSyncAt).catch(() => {});
   }, [user]);
 
   const updateCart = (updater: (prev: CartState) => CartState) => {
@@ -399,9 +392,6 @@ export default function App() {
   const empresaCod = ctx?.idEmp ?? user.idEmp;
   const vendedorNome = ctx?.vendedorNome ?? user.nome;
   const vendedorCod = ctx?.idVen ?? user.idVen;
-  const estacaoLabel = ctx?.idPdv
-    ? `${ctx.estacaoTipo ?? 'DAV'} #${ctx.estacaoNro ?? ctx.idPdv} (${ctx.estacaoNome ?? ''})`
-    : 'Estação não vinculada';
 
   const handleDuplicateErpOrder = (detail: ErpPedidoDetalhe) => {
     const cab = detail.cabecalho;
@@ -465,62 +455,20 @@ export default function App() {
 
   return (
     <div className="flex min-h-screen flex-col bg-[var(--bg-primary)]">
-      {/* Cabeçalho Comercial Permanente */}
-      <header className="sticky top-0 z-40 flex min-h-16 items-center justify-between gap-3 border-b border-[#00C8FF]/15 bg-[#030817] px-3 py-2 text-[#E8EDF5] shadow-lg sm:px-5">
-        {/* Esquerda: Logomarca oficial WDTECH Força de Vendas */}
+      {/* Cabeçalho Compacto Permanente */}
+      <header className="sticky top-0 z-40 flex h-12 items-center justify-between gap-2 border-b border-[#00C8FF]/15 bg-[#030817] px-3 py-1.5 text-[#E8EDF5] shadow-md sm:px-5">
+        {/* Esquerda: Logomarca oficial WDTECH */}
         <button
           type="button"
           onClick={() => setTab('inicio')}
-          className="flex items-center gap-2.5 text-left cursor-pointer shrink-0"
+          className="flex items-center gap-2 text-left cursor-pointer shrink-0"
         >
           <BrandLogo size="xs" priority />
-          <div className="leading-tight">
-            <p className="text-[11px] font-extrabold tracking-[0.2em] text-[#00C8FF]">WDTECH</p>
-            <p className="text-sm font-bold text-[#E8EDF5]">Força de Vendas</p>
-          </div>
+          <span className="text-xs font-extrabold tracking-[0.18em] text-[#00C8FF]">WDTECH</span>
         </button>
 
-        {/* Direita: Empresa + Cód, Vendedor + Cód, Online/Offline, Menu Usuário */}
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-          {/* Contexto Comercial Real (Somente Leitura) */}
-          <div className="hidden md:flex items-center gap-2.5 rounded-xl border border-[#00C8FF]/15 bg-white/5 px-3 py-1.5 text-xs">
-            <div className="flex items-center gap-1.5 border-r border-white/15 pr-2.5">
-              <Building2 className="h-3.5 w-3.5 text-[#00C8FF] shrink-0" />
-              <div className="leading-tight">
-                <p className="max-w-[160px] truncate font-bold text-[#E8EDF5]">{empresaNome}</p>
-                <p className="text-[10px] text-[#E8EDF5]/65">Cód. Emp #{empresaCod}</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5 border-r border-white/15 pr-2.5">
-              <UserIcon className="h-3.5 w-3.5 text-[#7928FF] shrink-0" />
-              <div className="leading-tight">
-                <p className="max-w-[140px] truncate font-bold text-[#E8EDF5]">{vendedorNome}</p>
-                <p className="text-[10px] text-[#E8EDF5]/65">Cód. Ven #{vendedorCod}</p>
-              </div>
-            </div>
-            <div className="hidden xl:flex items-center gap-1.5">
-              <Monitor className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-              <div className="leading-tight">
-                <p className="max-w-[160px] truncate font-bold text-[#E8EDF5]">{estacaoLabel}</p>
-                <p className="flex items-center gap-1 text-[10px] text-[#E8EDF5]/65">
-                  <Clock className="h-2.5 w-2.5" />
-                  {lastSyncAt
-                    ? `Sync ${new Date(lastSyncAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
-                    : 'Aguardando sync'}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Versão compacta Mobile do contexto real */}
-          <div className="flex md:hidden flex-col items-end text-right leading-tight min-w-0">
-            <span className="max-w-[125px] truncate text-[11px] font-bold text-[#00C8FF]">
-              {empresaNome} (#{empresaCod})
-            </span>
-            <span className="max-w-[125px] truncate text-[10px] text-[#E8EDF5]/75">
-              {vendedorNome} (#{vendedorCod})
-            </span>
-          </div>
+        {/* Direita: Somente Online/Offline e Ícone do Perfil */}
+        <div className="flex items-center gap-2">
 
           {installPrompt && (
             <Button
