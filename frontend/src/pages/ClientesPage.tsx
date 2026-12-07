@@ -25,11 +25,12 @@ import { formatBRL, formatDoc } from '@/lib/utils';
 import type { Cliente } from '@/types/api';
 
 interface ClientesPageProps {
+  selectionMode?: boolean;
   selectedClientId?: number;
   onSelectClient: (cliente: Cliente) => void;
 }
 
-export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageProps) {
+export function ClientesPage({ selectionMode = false, selectedClientId, onSelectClient }: ClientesPageProps) {
   const [listTab, setListTab] = useState<'clientes' | 'pre-cadastros'>('clientes');
   const [search, setSearch] = useState('');
   const [debounced, setDebounced] = useState('');
@@ -331,7 +332,7 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
               <button
                 key={cli.idCli}
                 type="button"
-                onClick={() => openClientHub(cli)}
+                onClick={() => selectionMode ? onSelectClient(cli) : openClientHub(cli)}
                 className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors cursor-pointer ${
                   isSelected
                     ? 'bg-[#00C8FF]/10 hover:bg-[#00C8FF]/15'
