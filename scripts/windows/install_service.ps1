@@ -45,11 +45,24 @@ if ($existing -and $existing.Status -ne "Stopped") {
 # 2. Build do Frontend para produção (se não pulado)
 $frontendDir = Join-Path $WorkspaceDir "frontend"
 if (-not $SkipFrontendBuild) {
-    Write-Host "[WDTECH Service] Compilando frontend de produção..."
+    Write-Host "[WDTECH Service] Instalando dependências frontend pelo package-lock..."
     Push-Location $frontendDir
     try {
+        node --version
+        if ($LASTEXITCODE -ne 0) { throw "Node.js não está instalado ou não está no PATH." }
+        npm ci
+        if ($LASTEXITCODE -ne 0) { throw "Falha no npm ci. Verifique a versão do Node.js e a conexão com o registro npm." }
+
+        Write-Host "[WDTECH Service] Compilando frontend de produção..."
         npm run build
         if ($LASTEXITCODE -ne 0) { throw "Falha no build do frontend." }
+
+        $distDir = Join-Path $frontendDir "dist"
+        foreach ($requiredFile in @("index.html", "manifest.webmanifest", "sw.js")) {
+            if (-not (Test-Path (Join-Path $distDir $requiredFile))) {
+                throw "Build PWA incompleto: arquivo obrigatório ausente em dist: $requiredFile"
+            }
+        }
     } finally { Pop-Location }
 }
 
