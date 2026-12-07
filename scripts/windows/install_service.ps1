@@ -6,7 +6,7 @@
     - Compila e copia o frontend de produção para C:\WDTECH\ForcaVendas\App\wwwroot
     - Preserva configurações, credenciais e banco operacional em C:\WDTECH\ForcaVendas\Data e Config
     - Registra serviço Windows com inicialização automática e recuperação automática em falhas
-    - Mantém ERP_WRITE_ENABLED=false por padrão
+    - Em instalação nova, mantém ERP_WRITE_ENABLED=false; em atualização, preserva a configuração existente, salvo alteração explícita por parâmetro.
 #>
 [CmdletBinding()]
 param(
