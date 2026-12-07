@@ -2,14 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   ArrowUpDown,
-  Calendar,
-  CheckCircle2,
-  CreditCard,
-  History,
+  ChevronRight,
+  FileText,
   MapPin,
-  Phone,
   Search,
-  ShieldAlert,
   ShoppingCart,
   UserPlus,
   UserRoundPen,
@@ -19,7 +15,12 @@ import {
 import { ClienteEditorModal } from '@/components/ClienteEditorModal';
 import { Badge, Button, Card, Input } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
-import { cacheCatalogSnapshot, loadCatalogSnapshot } from '@/lib/indexedDb';
+import {
+  cacheCatalogSnapshot,
+  listOfflinePreClientes,
+  loadCatalogSnapshot,
+  type OfflinePreCliente,
+} from '@/lib/indexedDb';
 import { formatBRL, formatDoc } from '@/lib/utils';
 import type { Cliente } from '@/types/api';
 
@@ -29,15 +30,17 @@ interface ClientesPageProps {
 }
 
 export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageProps) {
+  const [listTab, setListTab] = useState<'clientes' | 'pre-cadastros'>('clientes');
   const [search, setSearch] = useState('');
   const [debounced, setDebounced] = useState('');
   const [onlyCarteira, setOnlyCarteira] = useState(false);
   const [cidade, setCidade] = useState('');
   const [sort, setSort] = useState<'nome_asc' | 'nome_desc' | 'cod_asc' | 'cod_desc'>('nome_asc');
   const [page, setPage] = useState(1);
-  const [historyClient, setHistoryClient] = useState<Cliente | null>(null);
+  const [selectedHubClient, setSelectedHubClient] = useState<Cliente | null>(null);
   const [clientTab, setClientTab] = useState<'cadastro' | 'historico' | 'financeiro' | 'pedidos' | 'visitas'>('cadastro');
   const [offlineClients, setOfflineClients] = useState<Cliente[]>([]);
+  const [preClientes, setPreClientes] = useState<OfflinePreCliente[]>([]);
   const [editorState, setEditorState] = useState<{ open: boolean; idPes: number | null }>({
     open: false,
     idPes: null,
@@ -51,6 +54,10 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
     }, 260);
     return () => clearTimeout(t);
   }, [search]);
+
+  useEffect(() => {
+    listOfflinePreClientes().then(setPreClientes).catch(() => {});
+  }, [listTab, editorState.open]);
 
   const cidadesQuery = useQuery({
     queryKey: ['clientes-cidades'],
@@ -67,13 +74,14 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
         cidade: cidade || undefined,
         sort,
         page,
-        pageSize: 20,
+        pageSize: 30,
       });
       if (page === 1 && !debounced && !cidade && sort === 'nome_asc') {
         cacheCatalogSnapshot('clientes', res.items).catch(() => {});
       }
       return res;
     },
+    enabled: listTab === 'clientes',
   });
 
   useEffect(() => {
@@ -112,38 +120,74 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
   }, [offlineClients, debounced, cidade, sort]);
 
   const historyQuery = useQuery({
-    queryKey: ['cliente-historico', historyClient?.idCli],
-    queryFn: () => api.getClienteHistorico(historyClient!.idCli),
-    enabled: !!historyClient && (clientTab === 'historico' || clientTab === 'pedidos'),
+    queryKey: ['cliente-historico', selectedHubClient?.idCli],
+    queryFn: () => api.getClienteHistorico(selectedHubClient!.idCli),
+    enabled: !!selectedHubClient && (clientTab === 'historico' || clientTab === 'pedidos'),
   });
 
   const financeiroClienteQuery = useQuery({
-    queryKey: ['cliente-financeiro', historyClient?.idCli],
-    queryFn: () => api.getFinanceiroCliente(historyClient!.idCli),
-    enabled: !!historyClient && clientTab === 'financeiro',
+    queryKey: ['cliente-financeiro', selectedHubClient?.idCli],
+    queryFn: () => api.getFinanceiroCliente(selectedHubClient!.idCli),
+    enabled: !!selectedHubClient && clientTab === 'financeiro',
   });
 
   const visitasClienteQuery = useQuery({
-    queryKey: ['cliente-visitas', historyClient?.idCli],
-    queryFn: () => api.listarVisitas(historyClient!.idCli),
-    enabled: !!historyClient && clientTab === 'visitas',
+    queryKey: ['cliente-visitas', selectedHubClient?.idCli],
+    queryFn: () => api.listarVisitas(selectedHubClient!.idCli),
+    enabled: !!selectedHubClient && clientTab === 'visitas',
   });
 
   const items = isError ? sortedOffline : data?.items ?? [];
 
+  const filteredPreClientes = useMemo(() => {
+    const qLower = debounced.trim().toLowerCase();
+    if (!qLower) return preClientes;
+    return preClientes.filter(
+      (p) =>
+        p.razao.toLowerCase().includes(qLower) ||
+        (p.fantasia || '').toLowerCase().includes(qLower) ||
+        (p.cpf || '').includes(qLower) ||
+        (p.cnpj || '').includes(qLower)
+    );
+  }, [preClientes, debounced]);
+
+  const openClientHub = (cli: Cliente) => {
+    setClientTab('cadastro');
+    setSelectedHubClient(cli);
+  };
+
   return (
     <div className="space-y-4 animate-fade-in">
+      {/* Cabeçalho com Abas Clientes / Pré-cadastros e Ações */}
       <Card className="p-4 space-y-3">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
-            <Input
-              placeholder="Buscar cliente por código, razão social, nome fantasia ou CPF/CNPJ..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="pl-9 h-10"
-            />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <Button
+              size="sm"
+              variant={listTab === 'clientes' ? 'primary' : 'secondary'}
+              onClick={() => setListTab('clientes')}
+            >
+              Clientes
+              {data && (
+                <span className="ml-1 rounded-full bg-white/15 px-1.5 py-0.2 text-[10px]">
+                  {data.totalCount.toLocaleString('pt-BR')}
+                </span>
+              )}
+            </Button>
+            <Button
+              size="sm"
+              variant={listTab === 'pre-cadastros' ? 'primary' : 'secondary'}
+              onClick={() => setListTab('pre-cadastros')}
+            >
+              Pré-cadastros
+              {preClientes.length > 0 && (
+                <span className="ml-1 rounded-full bg-white/15 px-1.5 py-0.2 text-[10px]">
+                  {preClientes.length}
+                </span>
+              )}
+            </Button>
           </div>
+
           <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="primary"
@@ -151,198 +195,183 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
               onClick={() => setEditorState({ open: true, idPes: null })}
             >
               <UserPlus className="h-4 w-4" />
-              Novo Cliente
+              Novo cliente
             </Button>
-            <Button
-              variant={onlyCarteira ? 'primary' : 'secondary'}
-              size="sm"
-              onClick={() => {
-                setOnlyCarteira((v) => !v);
-                setPage(1);
-              }}
-            >
-              <Users className="h-4 w-4" />
-              Somente Minha Carteira
-            </Button>
-            {data && (
-              <Badge tone="blue">{data.totalCount.toLocaleString('pt-BR')} clientes (CLI)</Badge>
+            {listTab === 'clientes' && (
+              <Button
+                variant={onlyCarteira ? 'primary' : 'secondary'}
+                size="sm"
+                onClick={() => {
+                  setOnlyCarteira((v) => !v);
+                  setPage(1);
+                }}
+              >
+                <Users className="h-4 w-4" />
+                Minha Carteira
+              </Button>
             )}
           </div>
         </div>
+
+        {/* Pesquisa */}
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+          <Input
+            placeholder="Pesquisar por nome, CPF/CNPJ ou código..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="pl-9 h-10"
+          />
+        </div>
+
         {notice && (
           <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
             <span>{notice}</span>
-            <button type="button" onClick={() => setNotice(null)} className="text-emerald-200 hover:text-white cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="text-emerald-200 hover:text-white cursor-pointer"
+            >
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <div className="flex items-center gap-1.5">
-            <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-[#00C8FF]" />
-            <select
-              value={sort}
-              onChange={(e) => {
-                setSort(e.target.value as 'nome_asc' | 'nome_desc' | 'cod_asc' | 'cod_desc');
-                setPage(1);
-              }}
-              className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
-            >
-              <option value="nome_asc">Nome A–Z (Carteira primeiro)</option>
-              <option value="nome_desc">Nome Z–A</option>
-              <option value="cod_asc">Código Crescente</option>
-              <option value="cod_desc">Código Decrescente</option>
-            </select>
-          </div>
+        {/* Ordenação e Filtro por Cidade */}
+        {listTab === 'clientes' && (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="flex items-center gap-1.5">
+              <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-[#00C8FF]" />
+              <select
+                value={sort}
+                onChange={(e) => {
+                  setSort(e.target.value as 'nome_asc' | 'nome_desc' | 'cod_asc' | 'cod_desc');
+                  setPage(1);
+                }}
+                className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
+              >
+                <option value="nome_asc">Ordenar: Nome A–Z</option>
+                <option value="nome_desc">Ordenar: Nome Z–A</option>
+                <option value="cod_asc">Ordenar: Código crescente</option>
+                <option value="cod_desc">Ordenar: Código decrescente</option>
+              </select>
+            </div>
 
-          <div className="flex items-center gap-1.5">
-            <MapPin className="h-3.5 w-3.5 shrink-0 text-[#00C8FF]" />
-            <select
-              value={cidade}
-              onChange={(e) => {
-                setCidade(e.target.value);
-                setPage(1);
-              }}
-              className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
-            >
-              <option value="">Todas as Cidades</option>
-              {(cidadesQuery.data ?? []).map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-1.5">
+              <MapPin className="h-3.5 w-3.5 shrink-0 text-[#00C8FF]" />
+              <select
+                value={cidade}
+                onChange={(e) => {
+                  setCidade(e.target.value);
+                  setPage(1);
+                }}
+                className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
+              >
+                <option value="">Todas as cidades</option>
+                {(cidadesQuery.data ?? []).map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
-        </div>
+        )}
       </Card>
 
-      {isLoading ? (
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <Card key={i} className="h-44 animate-pulse bg-[var(--bg-elevated)]/40" />
+      {/* Aba Pré-cadastros */}
+      {listTab === 'pre-cadastros' ? (
+        filteredPreClientes.length === 0 ? (
+          <Card className="p-8 text-center text-xs text-[var(--text-muted)]">
+            Nenhum pré-cadastro pendente no dispositivo. Clique em <strong>Novo cliente</strong> para cadastrar.
+          </Card>
+        ) : (
+          <Card className="overflow-hidden divide-y divide-[var(--border-subtle)]">
+            {filteredPreClientes.map((pre) => {
+              const cityUf = [pre.municipio, pre.uf].filter(Boolean).join(' - ') || 'Cidade não informada';
+              return (
+                <div key={pre.localUuid} className="flex items-center justify-between gap-3 px-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-bold text-[var(--text-primary)]">
+                      {pre.razao || pre.fantasia}
+                    </p>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs text-[var(--text-muted)]">
+                      <span className="inline-flex items-center gap-1">
+                        <FileText className="h-3 w-3 shrink-0 text-[#00C8FF]" />
+                        {formatDoc(pre.cpf, pre.cnpj)}
+                      </span>
+                      <span className="inline-flex items-center gap-1 truncate">
+                        <MapPin className="h-3 w-3 shrink-0 text-[#7928FF]" />
+                        <span className="truncate">{cityUf}</span>
+                      </span>
+                    </div>
+                  </div>
+                  <Badge tone="amber">Pendente</Badge>
+                </div>
+              );
+            })}
+          </Card>
+        )
+      ) : isLoading ? (
+        <Card className="overflow-hidden divide-y divide-[var(--border-subtle)]">
+          {Array.from({ length: 8 }).map((_, i) => (
+            <div key={i} className="h-16 animate-pulse bg-[var(--bg-elevated)]/30 px-4 py-3" />
           ))}
-        </div>
+        </Card>
       ) : items.length === 0 ? (
         <Card className="p-10 text-center text-sm text-[var(--text-muted)]">
           Nenhum cliente encontrado para os filtros aplicados.
         </Card>
       ) : (
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        /* Listagem Vertical Compacta — Somente 3 informações por cliente */
+        <Card className="overflow-hidden divide-y divide-[var(--border-subtle)]">
           {items.map((cli) => {
             const isSelected = cli.idCli === selectedClientId;
             return (
-              <Card
+              <button
                 key={cli.idCli}
-                className={`flex flex-col justify-between p-4 transition-all ${
-                  isSelected ? 'border-[#00C8FF] ring-2 ring-[#00C8FF]/25' : 'hover:border-[#00C8FF]/40'
+                type="button"
+                onClick={() => openClientHub(cli)}
+                className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors cursor-pointer ${
+                  isSelected
+                    ? 'bg-[#00C8FF]/10 hover:bg-[#00C8FF]/15'
+                    : 'hover:bg-[var(--bg-elevated)]/60'
                 }`}
               >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-bold">{cli.fantasia || cli.razao}</p>
-                      {cli.fantasia && cli.fantasia !== cli.razao && (
-                        <p className="truncate text-xs text-[var(--text-muted)]">{cli.razao}</p>
-                      )}
-                    </div>
-                    <Badge tone="slate">#{cli.idCli}</Badge>
-                  </div>
-
-                  <div className="mt-2.5 flex flex-wrap gap-1.5">
-                    <Badge tone="blue">{formatDoc(cli.cpf, cli.cnpj)}</Badge>
-                    {cli.bloqueado ? (
-                      <Badge tone="rose">
-                        <ShieldAlert className="h-3 w-3" /> Bloqueado
-                      </Badge>
-                    ) : cli.crediarioLiberado ? (
-                      <Badge tone="emerald">Crediário Liberado</Badge>
-                    ) : (
-                      <Badge tone="slate">Situação Normal</Badge>
-                    )}
-                  </div>
-
-                  <div className="mt-3 grid grid-cols-1 gap-1.5 text-xs text-[var(--text-muted)] sm:grid-cols-2">
-                    <p className="flex items-center gap-1.5 truncate">
-                      <MapPin className="h-3.5 w-3.5 shrink-0 text-[#00C8FF]" />
-                      <span className="truncate">{cli.cidade || cli.bairro || 'Cidade não informada'}</span>
-                    </p>
-                    <p className="flex items-center gap-1.5">
-                      <Calendar className="h-3.5 w-3.5 shrink-0 text-[#00C8FF]" />
-                      Última compra:{' '}
-                      <strong className="text-[var(--text-primary)]">
-                        {cli.ultimaCompra
-                          ? new Date(`${cli.ultimaCompra}T00:00:00`).toLocaleDateString('pt-BR')
-                          : 'Sem registro'}
-                      </strong>
-                    </p>
-                    {cli.limiteCreditoConvenio > 0 && (
-                      <p className="flex items-center gap-1.5">
-                        <CreditCard className="h-3.5 w-3.5 shrink-0 text-[#00C8FF]" />
-                        Limite:{' '}
-                        <strong className="text-[var(--text-primary)]">
-                          {formatBRL(cli.limiteCreditoConvenio)}
-                        </strong>
-                      </p>
-                    )}
-                    {(cli.celular || cli.telefone) && (
-                      <p className="flex items-center gap-1.5">
-                        <Phone className="h-3.5 w-3.5 shrink-0 text-[#00C8FF]" />
-                        {cli.celular || cli.telefone}
-                      </p>
-                    )}
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-bold text-[var(--text-primary)]">
+                    {cli.razao || cli.fantasia}
+                  </p>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs text-[var(--text-muted)]">
+                    <span className="inline-flex items-center gap-1">
+                      <FileText className="h-3 w-3 shrink-0 text-[#00C8FF]" />
+                      {formatDoc(cli.cpf, cli.cnpj)}
+                    </span>
+                    <span className="inline-flex items-center gap-1 truncate">
+                      <MapPin className="h-3 w-3 shrink-0 text-[#7928FF]" />
+                      <span className="truncate">{cli.cidade || 'Cidade não informada'}</span>
+                    </span>
                   </div>
                 </div>
-
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
-                  <div className="flex items-center gap-1">
-                    <Button variant="ghost" size="sm" onClick={() => setHistoryClient(cli)}>
-                      <History className="h-3.5 w-3.5" />
-                      Histórico
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setEditorState({ open: true, idPes: cli.idCli })}
-                    >
-                      <UserRoundPen className="h-3.5 w-3.5" />
-                      Editar Cliente
-                    </Button>
-                  </div>
-                  <Button
-                    size="md"
-                    variant={isSelected ? 'success' : 'primary'}
-                    onClick={() => onSelectClient(cli)}
-                  >
-                    {isSelected ? (
-                      <>
-                        <CheckCircle2 className="h-4 w-4" /> Cliente no Pedido
-                      </>
-                    ) : (
-                      <>
-                        <ShoppingCart className="h-4 w-4" /> Iniciar Pedido
-                      </>
-                    )}
-                  </Button>
-                </div>
-              </Card>
+                <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+              </button>
             );
           })}
-        </div>
+        </Card>
       )}
 
-      {data && data.totalCount > 20 && (
+      {listTab === 'clientes' && data && data.totalCount > 30 && (
         <div className="flex items-center justify-between">
           <Button variant="secondary" size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
             Anterior
           </Button>
           <span className="text-xs text-[var(--text-muted)]">
-            Página {page} de {Math.ceil(data.totalCount / 20)}
+            Página {page} de {Math.ceil(data.totalCount / 30)}
           </span>
           <Button
             variant="secondary"
             size="sm"
-            disabled={page * 20 >= data.totalCount}
+            disabled={page * 30 >= data.totalCount}
             onClick={() => setPage((p) => p + 1)}
           >
             Próxima
@@ -351,30 +380,42 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
       )}
 
       {/* Central do Cliente em 5 Abas (Cadastro, Histórico, Financeiro, Pedidos, Visitas) */}
-      {historyClient && (
+      {selectedHubClient && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
           <Card className="w-full max-w-2xl max-h-[88vh] overflow-y-auto p-5 shadow-2xl animate-fade-in">
-            <div className="mb-3 flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
-              <div>
-                <h3 className="text-base font-extrabold">{historyClient.razao}</h3>
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
+              <div className="min-w-0">
+                <h3 className="text-base font-extrabold truncate">{selectedHubClient.razao}</h3>
                 <p className="text-xs text-[var(--text-muted)]">
-                  Cód. #{historyClient.idCli} • {formatDoc(historyClient.cnpj || historyClient.cpf)}
-                  {historyClient.cidade ? ` • ${historyClient.cidade}` : ''}
+                  {formatDoc(selectedHubClient.cpf, selectedHubClient.cnpj)}
+                  {selectedHubClient.cidade ? ` • ${selectedHubClient.cidade}` : ''}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    const id = selectedHubClient.idCli;
+                    setSelectedHubClient(null);
+                    setEditorState({ open: true, idPes: id });
+                  }}
+                >
+                  <UserRoundPen className="h-3.5 w-3.5" />
+                  Editar
+                </Button>
                 <Button
                   size="sm"
                   variant="primary"
                   onClick={() => {
-                    onSelectClient(historyClient);
-                    setHistoryClient(null);
+                    onSelectClient(selectedHubClient);
+                    setSelectedHubClient(null);
                   }}
                 >
                   <ShoppingCart className="h-3.5 w-3.5" />
-                  Novo Pedido
+                  Novo pedido
                 </Button>
-                <Button variant="ghost" size="icon" onClick={() => setHistoryClient(null)}>
+                <Button variant="ghost" size="icon" onClick={() => setSelectedHubClient(null)}>
                   <X className="h-4 w-4" />
                 </Button>
               </div>
@@ -403,19 +444,19 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
 
             {clientTab === 'cadastro' && (
               <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3.5 text-xs sm:grid-cols-2">
-                <p><strong>Razão Social:</strong> {historyClient.razao}</p>
-                <p><strong>Fantasia:</strong> {historyClient.fantasia || '—'}</p>
-                <p><strong>CPF/CNPJ:</strong> {formatDoc(historyClient.cnpj || historyClient.cpf)}</p>
-                <p><strong>Situação:</strong> {historyClient.bloqueado ? 'Bloqueado' : 'Ativo (CLI)'}</p>
-                <p><strong>Telefone:</strong> {historyClient.telefone || historyClient.celular || '—'}</p>
-                <p><strong>E-mail:</strong> {historyClient.email || '—'}</p>
+                <p><strong>Razão Social:</strong> {selectedHubClient.razao}</p>
+                <p><strong>Fantasia:</strong> {selectedHubClient.fantasia || '—'}</p>
+                <p><strong>CPF/CNPJ:</strong> {formatDoc(selectedHubClient.cpf, selectedHubClient.cnpj)}</p>
+                <p><strong>Situação:</strong> {selectedHubClient.bloqueado ? 'Bloqueado' : 'Ativo (CLI)'}</p>
+                <p><strong>Telefone:</strong> {selectedHubClient.celular || selectedHubClient.telefone || '—'}</p>
+                <p><strong>E-mail:</strong> {selectedHubClient.email || '—'}</p>
                 <p className="sm:col-span-2">
-                  <strong>Endereço:</strong> {historyClient.endereco || '—'}
-                  {historyClient.bairro ? `, ${historyClient.bairro}` : ''}
-                  {historyClient.cidade ? ` • ${historyClient.cidade}` : ''}
+                  <strong>Endereço:</strong> {selectedHubClient.endereco || '—'}
+                  {selectedHubClient.bairro ? `, ${selectedHubClient.bairro}` : ''}
+                  {selectedHubClient.cidade ? ` • ${selectedHubClient.cidade}` : ''}
                 </p>
-                <p><strong>Limite Convênio:</strong> {formatBRL(historyClient.limiteCreditoConvenio)}</p>
-                <p><strong>Crediário:</strong> {historyClient.crediarioLiberado ? 'Liberado' : 'Restrito'}</p>
+                <p><strong>Limite Convênio:</strong> {formatBRL(selectedHubClient.limiteCreditoConvenio)}</p>
+                <p><strong>Crediário:</strong> {selectedHubClient.crediarioLiberado ? 'Liberado' : 'Restrito'}</p>
               </div>
             )}
 
@@ -532,6 +573,7 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
           </Card>
         </div>
       )}
+
       {/* Modal Manutenção de Cliente (Novo / Editar) */}
       {editorState.open && (
         <ClienteEditorModal
