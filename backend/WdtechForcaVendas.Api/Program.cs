@@ -238,7 +238,23 @@ if (appOptions.SwaggerEnabled)
 }
 
 app.UseDefaultFiles();
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = ctx =>
+    {
+        var name = ctx.File.Name;
+        if (name.Equals("index.html", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("sw.js", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("registerSW.js", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("manifest.webmanifest", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("workbox-", StringComparison.OrdinalIgnoreCase))
+        {
+            ctx.Context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+            ctx.Context.Response.Headers.Pragma = "no-cache";
+            ctx.Context.Response.Headers.Expires = "0";
+        }
+    }
+});
 
 app.UseAuthentication();
 app.UseAuthorization();
@@ -255,8 +271,21 @@ app.MapGet("/api/health", (AppOptions opts) => Results.Ok(new
 
 app.MapControllers();
 
-// Fallback SPA para servir o frontend React/PWA pelo mesmo endereço do serviço Windows
-app.MapFallbackToFile("index.html");
+// Fallback SPA para servir o frontend React/PWA pelo mesmo endereço do serviço Windows (sem cache de index.html)
+app.MapFallback(async context =>
+{
+    var indexPath = Path.Combine(app.Environment.WebRootPath ?? Path.Combine(app.Environment.ContentRootPath, "wwwroot"), "index.html");
+    if (!File.Exists(indexPath))
+    {
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        return;
+    }
+    context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+    context.Response.Headers.Pragma = "no-cache";
+    context.Response.Headers.Expires = "0";
+    context.Response.ContentType = "text/html; charset=utf-8";
+    await context.Response.SendFileAsync(indexPath);
+});
 
 app.Run();
 
