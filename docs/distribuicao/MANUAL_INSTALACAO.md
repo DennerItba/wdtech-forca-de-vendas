@@ -1,29 +1,51 @@
-# Manual de Instalação — WDTECH Força de Vendas (v1.0.0-rc.1)
+# Manual de Instalação — WDTECH Força de Vendas
 
-> **Marca:** WDTECH | **Slogan:** *A tecnologia em suas mãos.*
+> **Aplicativo:** WDTECH Força de Vendas  
+> **Slogan:** *A tecnologia em suas mãos.*  
+> **Modo de execução:** PWA multiplataforma (abre em tela cheia, sem barras do navegador, com operação online/offline e preservação de pedidos pendentes) + APK Android assinado opcional.
 
-## 1. Requisitos de Ambiente (Servidor Local Windows)
-- Windows 10/11 ou Windows Server 2019/2022 (x64) com privilégios de Administrador.
-- Acesso de rede local ao PostgreSQL do ANSG (porta `5432`, usuário exclusivo de leitura `wdtech_ro`).
-- Nenhuma porta precisa ser aberta no roteador (acesso externo opcional via Cloudflare Tunnel HTTPS).
+---
 
-## 2. Instalação no Windows (Instalador Unificado)
-1. Execute `WDTECH-ForcaVendas-Setup.exe` como **Administrador** (ou execute `scripts\windows\install_service.ps1`).
-2. Informe IP/servidor PostgreSQL, porta (`5432`), banco (`ansg`), usuário exclusivo de leitura (`wdtech_ro`), senha e código da empresa (`id_emp`).
-3. O instalador publica a aplicação em `C:\WDTECH\ForcaVendas\App\`, preserva dados/configurações em `C:\WDTECH\ForcaVendas\Data\` e `Config\`, registra o serviço Windows **`WDTECHForcaVendas`** com inicialização automática e recuperação automática em falhas (`5s/15s/30s`).
-4. Acesse localmente: **http://localhost:5080/** (API + PWA servidos pelo mesmo endereço).
+## 1. Instalação no Android (Celular e Tablet — PWA)
+1. Abra o **link HTTPS oficial** (ou aponte a câmera para o **QR Code de instalação**) no **Google Chrome**.
+2. Toque no banner **Instalar aplicativo** (ou no menu **⋮** no canto superior direito → **Instalar aplicativo** / **Adicionar à tela inicial**).
+3. Confirme em **Instalar**.
+4. O ícone **WDTECH Força de Vendas** será criado na tela inicial e abrirá em modo aplicativo (sem barra de endereços).
 
-## 3. Atualização sem Perda de Dados
-- Execute `scripts\windows\update_service.ps1` ou aplique o pacote `WDTECH-ForcaVendas-Update-1.0.0-rc.1.zip`.
-- Um backup criptografado preventivo é gerado automaticamente antes da troca dos binários; `Data\wdtech_local.db`, chaves e `Config\.env.local` permanecem preservados.
+### Opção alternativa nativa no Android (APK assinado)
+1. Transfira o arquivo `WDTECH-ForcaVendas-Android.apk` (assinado) para o dispositivo.
+2. Autorize a instalação de aplicativos da fonte selecionada quando solicitado.
+3. Abra o aplicativo **WDTECH Força de Vendas** e, na tela de login, toque em **Configurar endereço do servidor** para informar o link HTTPS oficial.
 
-## 4. Instalação Android (APK / AAB)
-- **Homologação / Distribuição direta:** transfira `WDTECH-ForcaVendas-Android.apk` para o dispositivo Android, autorize instalação de fonte confiável e configure o endereço do servidor na tela de login (*"Configurar endereço do servidor"*).
-- **Google Play:** utilize o bundle `WDTECH-ForcaVendas-Android-release.aab` assinado com a chave privada local.
+---
 
-## 5. Instalação iOS (PWA imediato e compilação nativa Xcode)
-- **Imediato (PWA):** abra o endereço HTTPS no Safari do iPhone/iPad -> **Compartilhar** -> **Adicionar à Tela de Início**.
-- **Compilação nativa (.ipa — requer macOS + Xcode):**
-  1. Copie o diretório `frontend/` para um Mac com Xcode 15+ e CocoaPods.
-  2. Execute `npm install && npm run build && npx cap sync ios && npx cap open ios`.
-  3. Configure o Team/Signing Certificate Apple Developer e gere o Archive `.ipa` pelo Xcode.
+## 2. Instalação no iPhone e iPad (iOS / iPadOS — Safari PWA)
+1. Abra o **link HTTPS oficial** (ou leia o **QR Code de instalação**) exclusivamente no navegador **Safari**.
+2. Toque no botão **Compartilhar** (ícone de quadrado com seta para cima, na barra inferior do iPhone ou superior do iPad).
+3. Role para baixo e toque em **Adicionar à Tela de Início**.
+4. Confirme o nome **WDTECH Força de Vendas** e toque em **Adicionar**.
+5. Abra sempre pelo ícone criado na Tela de Início (modo aplicativo em tela cheia, sem barras do Safari).
+
+---
+
+## 3. Instalação no Windows (Computador / Notebook — Chrome ou Edge)
+1. Abra o **link HTTPS oficial** no **Google Chrome** ou **Microsoft Edge**.
+2. Clique no ícone **Instalar aplicativo** na barra de endereços (canto direito) ou em **Menu → Aplicativos → Instalar WDTECH Força de Vendas**.
+3. O aplicativo será instalado com ícone próprio na Área de Trabalho e no Menu Iniciar, abrindo em janela dedicada.
+
+---
+
+## 4. Primeiro Acesso e Operação Diária
+1. Faça login com seu usuário e senha do aplicativo.
+2. Na tela **Força de Vendas**, confirme a empresa identificada automaticamente, selecione seu nome na lista de **vendedores ativos** e toque em **Entrar**.
+3. Utilize os três módulos principais: **Clientes**, **Produtos** e **Vendas**.
+4. **Operação offline:** caso fique sem internet, o pedido é salvo com segurança no aparelho e pode ser sincronizado ao Nereus assim que a conexão voltar, sem duplicidade.
+5. **Compartilhamento:** após finalizar ou ao abrir um pedido, utilize **WhatsApp**, **PDF / Imprimir**.
+
+---
+
+## 5. Requisitos de Segurança do Acesso Externo (Servidor)
+- O acesso externo é publicado exclusivamente via **Cloudflare Tunnel (HTTPS)** apontando para `http://127.0.0.1:5080`.
+- **PostgreSQL (`5432`)** e **DataSnap (`8888`)** nunca são expostos à internet.
+- `/swagger` permanece desabilitado em produção e bloqueado na borda Cloudflare.
+- Os serviços Windows **`WDTECHForcaVendas`** e **`cloudflared`** operam com inicialização automática junto com o Windows.

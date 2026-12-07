@@ -37,13 +37,16 @@ export default defineConfig({
         'branding/logo-512.png',
       ],
       manifest: {
+        id: '/',
         name: 'WDTECH Força de Vendas',
-        short_name: 'WDTECH Vendas',
+        short_name: 'WDTECH Força de Vendas',
         description: 'A tecnologia em suas mãos. Força de vendas integrada ao ERP Nereus.',
         theme_color: '#030817',
         background_color: '#030817',
         display: 'standalone',
+        display_override: ['standalone', 'minimal-ui'],
         orientation: 'any',
+        scope: '/',
         start_url: '/',
         icons: [
           {
