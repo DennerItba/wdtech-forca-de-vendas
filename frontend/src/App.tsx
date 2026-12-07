@@ -637,7 +637,13 @@ export default function App() {
 
           {tab === 'meus-pedidos' && <MeusPedidosPage isOnline={isOnline} onEditOrder={handleEditOrder} />}
 
-          {tab === 'sincronizacao' && <SincronizacaoPage isOnline={isOnline} onEditOrder={handleEditOrder} />}
+          {tab === 'sincronizacao' && (
+            <SincronizacaoPage
+              isOnline={isOnline}
+              vendedorNome={contextoQuery.data?.vendedorNome ?? user.nome}
+              onEditOrder={handleEditOrder}
+            />
+          )}
 
           {tab === 'metas' && <MetasPage />}
 

@@ -1,15 +1,19 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertOctagon,
+  Calendar,
   CheckCircle2,
   Clock,
   CloudOff,
+  CreditCard,
   FileEdit,
   RefreshCw,
   Search,
+  Send,
   ShieldAlert,
   UploadCloud,
+  User,
   UserRoundPen,
 } from 'lucide-react';
 import { ClienteEditorModal } from '@/components/ClienteEditorModal';
@@ -21,24 +25,67 @@ import type { LocalOrder, OrderQueueStatus } from '@/types/api';
 
 interface SincronizacaoPageProps {
   isOnline: boolean;
+  vendedorNome?: string;
   onEditOrder?: (order: LocalOrder) => void;
 }
+
+type FilterTab = 'todos' | 'pendentes' | 'enviados' | 'pendencias';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const STATUS_META: Record<
   OrderQueueStatus,
   { label: string; tone: 'slate' | 'amber' | 'emerald' | 'rose'; icon: typeof Clock }
 > = {
   rascunho: { label: 'Rascunho', tone: 'slate', icon: FileEdit },
-  pendente: { label: 'Pedido pendente de envio', tone: 'amber', icon: Clock },
-  confirmado: { label: 'Pedido enviado com sucesso', tone: 'emerald', icon: CheckCircle2 },
-  rejeitado: { label: 'Pedido não enviado', tone: 'rose', icon: AlertOctagon },
-  resultado_desconhecido: { label: 'Aguardando confirmação do Nereus', tone: 'rose', icon: ShieldAlert },
+  pendente: { label: 'Pendente de envio', tone: 'amber', icon: Clock },
+  confirmado: { label: 'Enviado ao Nereus', tone: 'emerald', icon: CheckCircle2 },
+  rejeitado: { label: 'Com pendência', tone: 'rose', icon: AlertOctagon },
+  resultado_desconhecido: { label: 'Aguardando confirmação', tone: 'amber', icon: ShieldAlert },
 };
 
-export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPageProps) {
+function formatCommercialOrderNumber(order: LocalOrder): string {
+  const raw = (order.erpPedidoId ?? '').trim();
+  if (raw && !UUID_REGEX.test(raw) && raw !== '0') {
+    return `Pedido Nº ${raw}`;
+  }
+  if (order.erpIntegrado || order.status === 'confirmado') {
+    return order.tipo === 'ORCAMENTO' ? 'Orçamento enviado ao Nereus' : 'Pré-venda registrada no Nereus';
+  }
+  return order.tipo === 'ORCAMENTO' ? 'Orçamento pendente' : 'Pedido pendente';
+}
+
+function sanitizeCommercialMessage(order: LocalOrder): string | null {
+  const raw = (order.erpMensagem ?? '').trim();
+  if (!raw) return null;
+
+  if (/CLI|classificado como cliente/i.test(raw)) {
+    return 'Este cadastro não está classificado como cliente. Clique em Editar Cliente para atualizar.';
+  }
+  if (/ERP_WRITE|homologa/i.test(raw)) {
+    return 'Envio temporariamente pausado pelo administrador.';
+  }
+  if (/TRN_VD_LOG|FireDAC|QRN_|libpq|HTTP|JSON|DataSnap|UUID|Exception|stack/i.test(raw)) {
+    if (order.erpIntegrado || order.status === 'confirmado') {
+      return 'Pedido enviado com sucesso ao Nereus.';
+    }
+    if (order.status === 'resultado_desconhecido') {
+      return 'Aguardando confirmação do Nereus.';
+    }
+    return 'Pedido não enviado: verifique os dados do pedido ou tente novamente.';
+  }
+  return raw;
+}
+
+export function SincronizacaoPage({
+  isOnline,
+  vendedorNome,
+  onEditOrder,
+}: SincronizacaoPageProps) {
   const qc = useQueryClient();
   const [offlineOrders, setOfflineOrders] = useState<LocalOrder[]>([]);
   const [syncingUuid, setSyncingUuid] = useState<string | null>(null);
+  const [filter, setFilter] = useState<FilterTab>('todos');
   const [feedback, setFeedback] = useState<{ type: 'info' | 'warn' | 'err'; text: string } | null>(null);
   const [editingClientId, setEditingClientId] = useState<number | null>(null);
 
@@ -49,14 +96,14 @@ export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPagePr
   useEffect(() => {
     loadOffline();
     if (isOnline) {
-      // Consulta automática somente leitura no Nereus (SEM retransmitir pedidos)
+      // Consulta automática somente leitura no Nereus (sem retransmitir pedidos)
       api
         .consultarPendentesNereus()
         .then((res) => {
           if (res.confirmedCount > 0) {
             setFeedback({
               type: 'info',
-              text: `${res.confirmedCount} pedido(s) confirmado(s) automaticamente no Nereus.`,
+              text: `${res.confirmedCount} pedido(s) confirmado(s) no Nereus.`,
             });
             qc.invalidateQueries({ queryKey: ['local-orders'] });
             qc.invalidateQueries({ queryKey: ['erp-orders'] });
@@ -67,40 +114,38 @@ export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPagePr
     }
   }, [isOnline, qc]);
 
-  const handleConsultarNoNereus = async (operationUuid: string) => {
-    setSyncingUuid(operationUuid);
-    setFeedback({ type: 'info', text: 'Consultando confirmação do pedido no Nereus...' });
-    try {
-      const res = await api.consultarPedidoNereus(operationUuid);
-      setFeedback({ type: res.found ? 'info' : 'warn', text: res.message });
-      await qc.invalidateQueries({ queryKey: ['local-orders'] });
-      await qc.invalidateQueries({ queryKey: ['erp-orders'] });
-      await qc.invalidateQueries({ queryKey: ['dashboard'] });
-    } catch (err) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Aguardando conexão com o servidor.',
-      });
-    } finally {
-      setSyncingUuid(null);
-    }
-  };
-
   const ordersQuery = useQuery({
     queryKey: ['local-orders'],
     queryFn: () => api.listarPedidos(),
     enabled: isOnline,
   });
 
-  const errorsQuery = useQuery({
-    queryKey: ['sync-errors'],
-    queryFn: api.listarErrosSync,
-    enabled: isOnline,
-  });
+  const handleConsultarNoNereus = async (operationUuid: string) => {
+    setSyncingUuid(operationUuid);
+    setFeedback({ type: 'info', text: 'Consultando confirmação no Nereus...' });
+    try {
+      const res = await api.consultarPedidoNereus(operationUuid);
+      setFeedback({
+        type: res.found ? 'info' : 'warn',
+        text: res.found
+          ? res.nroPedido && res.nroPedido !== '0'
+            ? `Pedido confirmado no Nereus! Nº ${res.nroPedido}.`
+            : 'Pedido confirmado no Nereus!'
+          : 'Pedido ainda não localizado no Nereus. Pronto para envio.',
+      });
+      await qc.invalidateQueries({ queryKey: ['local-orders'] });
+      await qc.invalidateQueries({ queryKey: ['erp-orders'] });
+      await qc.invalidateQueries({ queryKey: ['dashboard'] });
+    } catch {
+      setFeedback({ type: 'err', text: 'Aguardando conexão com o servidor.' });
+    } finally {
+      setSyncingUuid(null);
+    }
+  };
 
   const handleUploadOfflineOrder = async (order: LocalOrder) => {
     setSyncingUuid(order.operationUuid);
-    setFeedback(null);
+    setFeedback({ type: 'info', text: 'Enviando pedido ao Nereus...' });
     try {
       await api.salvarPedido({
         operationUuid: order.operationUuid,
@@ -120,12 +165,12 @@ export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPagePr
       await qc.invalidateQueries({ queryKey: ['dashboard'] });
       setFeedback({
         type: 'info',
-        text: `Pedido ${order.operationUuid.slice(0, 8)} enviado para a fila do servidor local com idempotência garantida.`,
+        text: 'Pedido recebido pelo servidor e pronto para envio ao Nereus.',
       });
-    } catch (err) {
+    } catch {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Falha ao enviar pedido offline.',
+        text: 'Aguardando conexão com o servidor.',
       });
     } finally {
       setSyncingUuid(null);
@@ -137,27 +182,57 @@ export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPagePr
     setFeedback({ type: 'info', text: 'Enviando pedido ao Nereus...' });
     try {
       const res = await api.sincronizarPedido(operationUuid);
-      setFeedback({ type: 'info', text: res.message || 'Pedido enviado com sucesso!' });
+      setFeedback({
+        type: 'info',
+        text: res.message || 'Pedido enviado com sucesso!',
+      });
       await qc.invalidateQueries({ queryKey: ['erp-orders'] });
     } catch (err) {
       const e = err as Error & { status?: number };
+      const msg = e.message && !/TRN_VD_LOG|FireDAC|QRN_|libpq|HTTP|JSON|DataSnap/i.test(e.message)
+        ? e.message
+        : 'Pedido não enviado: verifique os dados do pedido ou tente novamente.';
       setFeedback({
         type: e.status === 423 ? 'warn' : 'err',
-        text: e.message || 'Aguardando conexão com o servidor.',
+        text: msg,
       });
     } finally {
       setSyncingUuid(null);
       await qc.invalidateQueries({ queryKey: ['local-orders'] });
-      await qc.invalidateQueries({ queryKey: ['sync-errors'] });
       await qc.invalidateQueries({ queryKey: ['dashboard'] });
     }
   };
 
-  const serverOrders = ordersQuery.data ?? [];
-  const combinedOrders: LocalOrder[] = [
-    ...offlineOrders.map((o) => ({ ...o, offlineOnly: true })),
-    ...serverOrders.filter((s) => !offlineOrders.some((o) => o.operationUuid === s.operationUuid)),
-  ];
+  const combinedOrders: LocalOrder[] = useMemo(() => {
+    const serverOrders = ordersQuery.data ?? [];
+    return [
+      ...offlineOrders.map((o) => ({ ...o, offlineOnly: true })),
+      ...serverOrders.filter((s) => !offlineOrders.some((o) => o.operationUuid === s.operationUuid)),
+    ];
+  }, [offlineOrders, ordersQuery.data]);
+
+  const counts = useMemo(
+    () => ({
+      todos: combinedOrders.length,
+      pendentes: combinedOrders.filter((o) => o.status === 'pendente' || o.status === 'rascunho').length,
+      enviados: combinedOrders.filter((o) => o.erpIntegrado || o.status === 'confirmado').length,
+      pendencias: combinedOrders.filter((o) => o.status === 'rejeitado' || o.status === 'resultado_desconhecido').length,
+    }),
+    [combinedOrders]
+  );
+
+  const visibleOrders = useMemo(() => {
+    switch (filter) {
+      case 'pendentes':
+        return combinedOrders.filter((o) => o.status === 'pendente' || o.status === 'rascunho');
+      case 'enviados':
+        return combinedOrders.filter((o) => o.erpIntegrado || o.status === 'confirmado');
+      case 'pendencias':
+        return combinedOrders.filter((o) => o.status === 'rejeitado' || o.status === 'resultado_desconhecido');
+      default:
+        return combinedOrders;
+    }
+  }, [combinedOrders, filter]);
 
   return (
     <div className="space-y-5 animate-fade-in">
@@ -165,7 +240,7 @@ export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPagePr
         <div>
           <h2 className="text-lg font-extrabold">Sincronização de Pedidos</h2>
           <p className="text-xs text-[var(--text-muted)]">
-            Envio individual de pedidos ao Nereus com prevenção de duplicidade e confirmação efetiva.
+            Acompanhe seus pedidos pendentes, enviados ao Nereus e com pendências.
           </p>
         </div>
         <Button
@@ -173,13 +248,36 @@ export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPagePr
           size="sm"
           onClick={() => {
             loadOffline();
+            if (isOnline) {
+              api.consultarPendentesNereus().catch(() => {});
+            }
             qc.invalidateQueries({ queryKey: ['local-orders'] });
-            qc.invalidateQueries({ queryKey: ['sync-errors'] });
           }}
         >
           <RefreshCw className="h-3.5 w-3.5" />
-          Atualizar Fila
+          Atualizar
         </Button>
+      </div>
+
+      {/* Filtros comerciais */}
+      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            { id: 'todos', label: `Todos (${counts.todos})` },
+            { id: 'pendentes', label: `Pendentes (${counts.pendentes})` },
+            { id: 'enviados', label: `Enviados (${counts.enviados})` },
+            { id: 'pendencias', label: `Com pendências (${counts.pendencias})` },
+          ] as const
+        ).map((tab) => (
+          <Button
+            key={tab.id}
+            size="sm"
+            variant={filter === tab.id ? 'primary' : 'secondary'}
+            onClick={() => setFilter(tab.id)}
+          >
+            {tab.label}
+          </Button>
+        ))}
       </div>
 
       {feedback && (
@@ -197,61 +295,69 @@ export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPagePr
         </div>
       )}
 
-      {/* Lista de pedidos */}
+      {/* Lista comercial de pedidos */}
       <div className="space-y-3">
-        {combinedOrders.length === 0 ? (
+        {visibleOrders.length === 0 ? (
           <Card className="p-10 text-center text-sm text-[var(--text-muted)]">
-            Nenhum pedido ou orçamento na fila local. Monte um pedido no catálogo para testar a fila persistente.
+            Nenhum pedido encontrado neste filtro.
           </Card>
         ) : (
-          combinedOrders.map((order) => {
+          visibleOrders.map((order) => {
             const meta = STATUS_META[order.status] ?? STATUS_META.pendente;
             const StatusIcon = meta.icon;
+            const commercialMsg = sanitizeCommercialMessage(order);
+            const needsCliFix =
+              !order.erpIntegrado &&
+              Boolean(order.erpMensagem && /CLI|classificado como cliente/i.test(order.erpMensagem));
+
             return (
               <Card key={order.operationUuid} className="p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
+                  <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge tone={meta.tone}>
                         <StatusIcon className="h-3 w-3" /> {meta.label}
                       </Badge>
-                      <Badge tone="blue">{order.tipo}</Badge>
+                      <Badge tone="blue">{formatCommercialOrderNumber(order)}</Badge>
                       {order.offlineOnly && (
                         <Badge tone="amber">
-                          <CloudOff className="h-3 w-3" /> Aguardando conexão com o servidor
+                          <CloudOff className="h-3 w-3" /> Aguardando conexão
                         </Badge>
                       )}
-                      {order.erpIntegrado && order.erpPedidoId && (
-                        <Badge tone="emerald">Nº Nereus: {order.erpPedidoId}</Badge>
-                      )}
                     </div>
-                    <h3 className="mt-2 text-sm font-bold">{order.clienteNome}</h3>
-                    <p className="text-[11px] font-mono text-[var(--text-muted)]">
-                      UUID: {order.operationUuid}
-                    </p>
-                    <p className="mt-1 text-xs text-[var(--text-muted)]">
-                      {order.itens.length} item(ns) • {order.pgtoDescricao || 'Pagamento padrão'} ({order.parcelas}x)
-                    </p>
+
+                    <h3 className="text-sm font-bold">{order.clienteNome}</h3>
+
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-muted)]">
+                      <span className="inline-flex items-center gap-1">
+                        <User className="h-3.5 w-3.5 text-[#00C8FF]" />
+                        {vendedorNome || `Vendedor #${order.idVen}`}
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Calendar className="h-3.5 w-3.5 text-[#00C8FF]" />
+                        {new Date(order.updatedAtUtc).toLocaleString('pt-BR')}
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <CreditCard className="h-3.5 w-3.5 text-[#00C8FF]" />
+                        {order.pgtoDescricao || 'Pagamento a definir'} ({order.parcelas}x) •{' '}
+                        {order.itens.length} {order.itens.length === 1 ? 'item' : 'itens'}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="text-right">
-                    <p className="text-lg font-extrabold text-sky-400">{formatBRL(order.vrTotal)}</p>
-                    <p className="text-[11px] text-[var(--text-muted)]">
-                      {new Date(order.updatedAtUtc).toLocaleString('pt-BR')}
-                    </p>
+                    <p className="text-lg font-extrabold text-[#00C8FF]">{formatBRL(order.vrTotal)}</p>
                     <div className="mt-2 flex flex-wrap justify-end gap-2">
-                      {!order.erpIntegrado &&
-                        order.erpMensagem &&
-                        /CLI|classificado como cliente/i.test(order.erpMensagem) && (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => setEditingClientId(order.idCli)}
-                          >
-                            <UserRoundPen className="h-3.5 w-3.5" />
-                            Editar Cliente (CLI)
-                          </Button>
-                        )}
+                      {needsCliFix && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => setEditingClientId(order.idCli)}
+                        >
+                          <UserRoundPen className="h-3.5 w-3.5" />
+                          Editar Cliente
+                        </Button>
+                      )}
                       {onEditOrder && (order.status === 'rejeitado' || order.status === 'rascunho') && (
                         <Button size="sm" variant="primary" onClick={() => onEditOrder(order)}>
                           <FileEdit className="h-3.5 w-3.5" />
@@ -276,41 +382,40 @@ export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPagePr
                           onClick={() => handleUploadOfflineOrder(order)}
                         >
                           <UploadCloud className="h-3.5 w-3.5" />
-                          Enviar p/ API Local
+                          Enviar Pedido
                         </Button>
                       ) : (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={
-                            !isOnline ||
-                            syncingUuid === order.operationUuid ||
-                            order.erpIntegrado ||
-                            order.status === 'resultado_desconhecido'
-                          }
-                          onClick={() => handleSyncToErp(order.operationUuid)}
-                        >
-                          <RefreshCw
-                            className={`h-3.5 w-3.5 ${syncingUuid === order.operationUuid ? 'animate-spin' : ''}`}
-                          />
-                          {syncingUuid === order.operationUuid
-                            ? 'Enviando pedido ao Nereus...'
-                            : order.status === 'resultado_desconhecido'
-                              ? 'Aguardando confirmação do Nereus'
-                              : order.erpIntegrado
-                                ? 'Pedido enviado'
-                                : order.status === 'rejeitado'
-                                  ? 'Reenviar Pedido'
-                                  : 'Enviar Pedido'}
-                        </Button>
+                        !order.erpIntegrado && (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            disabled={
+                              !isOnline ||
+                              syncingUuid === order.operationUuid ||
+                              order.status === 'resultado_desconhecido'
+                            }
+                            onClick={() => handleSyncToErp(order.operationUuid)}
+                          >
+                            {syncingUuid === order.operationUuid ? (
+                              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Send className="h-3.5 w-3.5" />
+                            )}
+                            {syncingUuid === order.operationUuid
+                              ? 'Enviando...'
+                              : order.status === 'rejeitado'
+                                ? 'Reenviar Pedido'
+                                : 'Enviar Pedido'}
+                          </Button>
+                        )
                       )}
                     </div>
                   </div>
                 </div>
 
-                {order.erpMensagem && (
+                {commercialMsg && !order.erpIntegrado && (
                   <p className="mt-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 p-2.5 text-xs text-[var(--text-muted)]">
-                    {order.erpMensagem}
+                    {commercialMsg}
                   </p>
                 )}
               </Card>
@@ -319,34 +424,6 @@ export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPagePr
         )}
       </div>
 
-      {/* Histórico de Erros de Sincronização */}
-      <Card className="p-4">
-        <h3 className="mb-3 text-sm font-bold">Histórico de Tentativas e Erros de Sincronização</h3>
-        {!errorsQuery.data || errorsQuery.data.length === 0 ? (
-          <p className="text-xs text-[var(--text-muted)]">Nenhum erro de sincronização registrado.</p>
-        ) : (
-          <div className="space-y-2">
-            {errorsQuery.data.map((err) => (
-              <div
-                key={err.id}
-                className="flex flex-col gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 p-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div>
-                  <span className="font-mono font-bold text-amber-400">{err.errorCode}</span>
-                  <span className="mx-1.5 text-[var(--text-muted)]">•</span>
-                  <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                    {err.operationUuid.slice(0, 8)}
-                  </span>
-                  <p className="mt-0.5 text-[var(--text-muted)]">{err.errorMessage}</p>
-                </div>
-                <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
-                  {new Date(err.attemptedAtUtc).toLocaleString('pt-BR')}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
       {editingClientId !== null && (
         <ClienteEditorModal
           idPes={editingClientId}
