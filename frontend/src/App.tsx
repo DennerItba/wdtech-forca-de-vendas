@@ -61,7 +61,7 @@ function createEmptyCart(): CartState {
   return {
     operationUuid: generateUuid(),
     cliente: null,
-    tipo: 'PEDIDO',
+    tipo: 'DAV',
     idPgto: null,
     pgtoDescricao: '',
     parcelas: 1,
@@ -233,7 +233,14 @@ export default function App() {
         crediarioLiberado: false,
         bloqueado: false,
       },
-      tipo: order.tipo === 'ORCAMENTO' ? 'ORCAMENTO' : 'PEDIDO',
+      tipo:
+        order.tipo === 'ORC' || order.tipo === 'ORCAMENTO'
+          ? 'ORC'
+          : order.tipo === 'DAV-OS' || order.tipo === 'OS'
+            ? 'DAV-OS'
+            : order.tipo === 'PRE' || order.tipo === 'PEDIDO'
+              ? 'PRE'
+              : 'DAV',
       idPgto: order.idPgto ?? null,
       pgtoDescricao: order.pgtoDescricao ?? '',
       parcelas: order.parcelas || 1,

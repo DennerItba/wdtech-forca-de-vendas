@@ -90,9 +90,18 @@ export function CartPanel({
   const selectedNewForma = pagamentos.find((p) => p.idPgto === Number(newPgtoId));
   const maxParcelasNew = selectedNewForma ? Math.max(1, selectedNewForma.parcelaQtdeMax) : 1;
 
-  // Validação obrigatória de fechamento para VENDA (PEDIDO); ORÇAMENTO separado
+  const isOrcamento = cart.tipo === 'ORC' || cart.tipo === 'ORCAMENTO';
+  const activeNativeTipo: 'DAV' | 'PRE' | 'DAV-OS' | 'ORC' = isOrcamento
+    ? 'ORC'
+    : cart.tipo === 'DAV-OS'
+      ? 'DAV-OS'
+      : cart.tipo === 'PRE' || cart.tipo === 'PEDIDO'
+        ? 'PRE'
+        : 'DAV';
+
+  // Validação obrigatória de fechamento para VENDA (DAV/PRE/DAV-OS); ORÇAMENTO (ORC) separado
   const paymentBlockingReason = (() => {
-    if (cart.tipo === 'ORCAMENTO') return null;
+    if (isOrcamento) return null;
     if (cartPagamentos.length === 0) {
       return 'Selecione e adicione ao menos uma forma de pagamento autorizada para o PDV.';
     }
@@ -210,7 +219,7 @@ export function CartPanel({
   };
 
   const whatsappUrl = buildWhatsAppMessage({
-    tipo: cart.tipo,
+    tipo: isOrcamento ? 'ORCAMENTO' : 'PEDIDO',
     clienteNome: cart.cliente?.razao || 'Cliente não selecionado',
     vendedorNome: user.nome,
     pgtoDescricao: cart.pgtoDescricao,
@@ -303,17 +312,24 @@ export function CartPanel({
             </p>
           </div>
         </div>
-        <div className="flex rounded-lg bg-white/10 p-0.5 text-xs">
-          {(['PEDIDO', 'ORCAMENTO'] as const).map((t) => (
+        <div className="flex rounded-lg bg-white/10 p-0.5 text-[11px]">
+          {(
+            [
+              { code: 'DAV', label: 'DAV' },
+              { code: 'PRE', label: 'PRE' },
+              { code: 'DAV-OS', label: 'OS' },
+              { code: 'ORC', label: 'ORC' },
+            ] as const
+          ).map((opt) => (
             <button
-              key={t}
+              key={opt.code}
               type="button"
-              onClick={() => onUpdateCart((prev) => ({ ...prev, tipo: t }))}
-              className={`rounded-md px-2.5 py-1 font-semibold transition-all cursor-pointer ${
-                cart.tipo === t ? 'bg-sky-500 text-white shadow' : 'text-sky-100/80 hover:text-white'
+              onClick={() => onUpdateCart((prev) => ({ ...prev, tipo: opt.code }))}
+              className={`rounded-md px-2 py-1 font-semibold transition-all cursor-pointer ${
+                activeNativeTipo === opt.code ? 'bg-sky-500 text-white shadow' : 'text-sky-100/80 hover:text-white'
               }`}
             >
-              {t === 'PEDIDO' ? 'Pedido' : 'Orçamento'}
+              {opt.label}
             </button>
           ))}
         </div>
@@ -333,7 +349,7 @@ export function CartPanel({
               </p>
               {cart.cliente.bloqueado && (
                 <Badge tone="rose" className="mt-1">
-                  Cliente com bloqueio no ANSG
+                  Cliente com bloqueio comercial
                 </Badge>
               )}
             </div>
@@ -459,7 +475,7 @@ export function CartPanel({
         <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 p-2.5">
           <div className="flex items-center justify-between">
             <label className="text-[11px] font-bold text-[var(--text-primary)]">
-              Formas de Pagamento {cart.tipo === 'PEDIDO' ? '(Obrigatório)' : '(Opcional p/ Orçamento)'}
+              Formas de Pagamento {!isOrcamento ? '(Obrigatório)' : '(Opcional p/ Orçamento)'}
             </label>
             <span className="text-[10px] text-[var(--text-muted)]">
               {pagamentos.length} autorizada(s) no PDV
@@ -617,7 +633,7 @@ export function CartPanel({
             <span>Total do Pedido</span>
             <span className="text-sky-400">{formatBRL(total)}</span>
           </div>
-          {cart.tipo === 'PEDIDO' && (
+          {!isOrcamento && (
             <div className="space-y-0.5 pt-1 text-[11px]">
               <div className="flex justify-between text-[var(--text-muted)]">
                 <span>Total dos Pagamentos</span>
@@ -695,12 +711,14 @@ export function CartPanel({
               (hasExcessDiscount && !cart.gerenteAprovador)
             }
           >
-            {cart.tipo === 'ORCAMENTO' ? <FileText className="h-4 w-4" /> : <Send className="h-4 w-4" />}
+            {isOrcamento ? <FileText className="h-4 w-4" /> : <Send className="h-4 w-4" />}
             {submitting
               ? 'Enviando...'
-              : cart.tipo === 'ORCAMENTO'
+              : isOrcamento
                 ? 'Enviar Orçamento'
-                : 'Enviar Pedido'}
+                : activeNativeTipo === 'DAV-OS'
+                  ? 'Enviar OS'
+                  : 'Enviar Pedido'}
           </Button>
         </div>
       </div>

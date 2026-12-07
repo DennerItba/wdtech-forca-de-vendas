@@ -220,10 +220,12 @@ export interface OrderPaymentInput {
   primeiroVencimento?: string | null;
 }
 
+export type NativeOrderType = 'DAV' | 'PRE' | 'DAV-OS' | 'ORC' | 'PEDIDO' | 'ORCAMENTO';
+
 export interface CartState {
   operationUuid: string;
   cliente: Cliente | null;
-  tipo: 'PEDIDO' | 'ORCAMENTO';
+  tipo: NativeOrderType;
   idPgto: number | null;
   pgtoDescricao: string;
   parcelas: number;
