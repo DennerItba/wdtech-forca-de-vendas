@@ -721,10 +721,10 @@ export default function App() {
           )}
 
           {tab === 'meus-pedidos' && (
-            <div className="mx-auto max-w-5xl space-y-4">
+            <div className="mx-auto max-w-3xl space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <h1 className="text-xl font-bold">Vendas</h1>
-                <Button onClick={() => { setSelectingClient(false); setTab('novo-pedido'); }}>
+                <h1 className="text-xl font-semibold">Vendas</h1>
+                <Button size="sm" onClick={() => { setSelectingClient(false); setTab('novo-pedido'); }}>
                   <PlusCircle className="h-4 w-4" /> {cart.cliente || cart.itens.length ? 'Continuar pedido' : 'Novo pedido'}
                 </Button>
               </div>

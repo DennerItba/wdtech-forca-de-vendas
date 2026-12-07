@@ -156,11 +156,11 @@ export function CartPanel({
   const paymentBlockingReason = (() => {
     if (isOrcamento) return null;
     if (cartPagamentos.length === 0) {
-      return 'Selecione e adicione ao menos uma forma de pagamento autorizada para o PDV.';
+      return 'Selecione e adicione ao menos uma forma de pagamento.';
     }
     for (const pg of cartPagamentos) {
       const forma = pagamentos.find((f) => f.idPgto === pg.idPgto);
-      if (!forma) return `Forma de pagamento #${pg.idPgto} não autorizada para este PDV.`;
+      if (!forma) return 'Forma de pagamento indisponível.';
       if (pg.valor <= 0) return `Informe um valor maior que zero para ${forma.descricao}.`;
       const maxP = Math.max(1, forma.parcelaQtdeMax);
       if (pg.parcelas < 1 || pg.parcelas > maxP) {
@@ -356,18 +356,17 @@ export function CartPanel({
   return (
     <Card className={saleFlow ? "flex flex-col overflow-hidden" : "flex h-full flex-col overflow-hidden"}>
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-gradient-to-r from-[#030817] via-[#0B1B3D] to-[#12163D] px-4 py-3 text-[#E8EDF5]">
-        <div className="flex items-center gap-2">
-          <ShoppingCart className="h-4 w-4 text-sky-400" />
-          <div>
-            <h2 className="text-sm font-bold leading-tight">{saleFlow ? 'Novo pedido' : 'Carrinho Persistente'}</h2>
-            <p className="text-[11px] text-sky-200/80">
-              {cart.vendedor ? (saleFlow ? cart.vendedor.nome : `Ven #${cart.vendedor.idVen} ${cart.vendedor.nome}`) : 'Vendedor pendente'} •{' '}
-              {cart.itens.length} {cart.itens.length === 1 ? 'item' : 'itens'}
-            </p>
-          </div>
+      <div className={saleFlow
+        ? 'flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3'
+        : 'flex items-center justify-between border-b border-[var(--border-subtle)] bg-gradient-to-r from-[#030817] via-[#0B1B3D] to-[#12163D] px-4 py-3 text-[#E8EDF5]'}>
+        <div>
+          <h2 className="text-base font-semibold leading-tight">{saleFlow ? 'Novo pedido' : 'Pedido'}</h2>
+          <p className="text-xs text-[var(--text-muted)]">
+            {cart.vendedor ? cart.vendedor.nome : 'Vendedor pendente'} •{' '}
+            {cart.itens.length} {cart.itens.length === 1 ? 'item' : 'itens'}
+          </p>
         </div>
-        <div className="flex rounded-lg bg-white/10 p-0.5 text-[11px]">
+        <div className="flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 p-0.5 text-xs">
           {(
             [
               { code: 'DAV', label: 'DAV' },
@@ -380,8 +379,8 @@ export function CartPanel({
               key={opt.code}
               type="button"
               onClick={() => onUpdateCart((prev) => ({ ...prev, tipo: opt.code }))}
-              className={`rounded-md px-2 py-1 font-semibold transition-all cursor-pointer ${
-                activeNativeTipo === opt.code ? 'bg-sky-500 text-white shadow' : 'text-sky-100/80 hover:text-white'
+              className={`rounded-md px-2.5 py-1 font-semibold transition-all cursor-pointer ${
+                activeNativeTipo === opt.code ? 'bg-[#005BFF] text-white' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
               {opt.label}
@@ -524,7 +523,7 @@ export function CartPanel({
           <div className="flex flex-col items-center justify-center py-10 text-center text-[var(--text-muted)]">
             <ShoppingCart className="mb-2 h-8 w-8 opacity-30" />
             <p className="text-sm font-medium">Nenhum produto adicionado</p>
-            <p className="text-xs opacity-75">Adicione produtos do catálogo ou leia um código de barras.</p>
+            <p className="text-xs opacity-75">Use o botão acima para pesquisar e incluir produtos no pedido.</p>
           </div>
         ) : (
           cart.itens.map((item) => {
@@ -627,12 +626,9 @@ export function CartPanel({
       <div className="space-y-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 p-3">
         <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 p-2.5">
           <div className="flex items-center justify-between">
-            <label className="text-[11px] font-bold text-[var(--text-primary)]">
-              Formas de Pagamento {!isOrcamento ? '(Obrigatório)' : '(Opcional p/ Orçamento)'}
+            <label className="text-xs font-semibold text-[var(--text-primary)]">
+              Forma de pagamento {!isOrcamento ? '' : '(opcional)'}
             </label>
-            <span className="text-[10px] text-[var(--text-muted)]">
-              {pagamentos.length} autorizada(s) no PDV
-            </span>
           </div>
 
           {/* Lista de pagamentos já adicionados */}
