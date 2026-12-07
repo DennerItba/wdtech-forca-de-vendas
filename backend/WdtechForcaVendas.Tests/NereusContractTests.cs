@@ -76,12 +76,22 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
     {
         public int LookupCalls { get; private set; }
         public string? LastExpectedNativeTipo { get; private set; }
+        public long? LastExpectedIdVen { get; private set; }
+        public long? LastExpectedIdOpe { get; private set; }
 
         public Task<ErpOrderConfirmation> ConfirmOrderExistsAsync(
-            long idEmp, string operationUuid, string? candidateErpPedidoId, CancellationToken ct, string? expectedNativeTipo = null)
+            long idEmp,
+            string operationUuid,
+            string? candidateErpPedidoId,
+            CancellationToken ct,
+            string? expectedNativeTipo = null,
+            long? expectedIdVen = null,
+            long? expectedIdOpe = null)
         {
             LookupCalls++;
             LastExpectedNativeTipo = expectedNativeTipo;
+            LastExpectedIdVen = expectedIdVen;
+            LastExpectedIdOpe = expectedIdOpe;
             return Task.FromResult(result);
         }
     }
@@ -1110,5 +1120,70 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
         Assert.Equal("DAV", loaded!.Tipo);
         Assert.Equal(2900, loaded.IdVen);
         Assert.Equal(42, loaded.IdOpe);
+    }
+
+    [Fact]
+    public async Task DataSnapAdapter_RejectsIntegration_WhenErpSellerOrOperatorMismatches()
+    {
+        var handler = new StubHttpHandler((req, _) =>
+        {
+            if (req.RequestUri!.AbsoluteUri.Contains("/PRV_TB_PDV/GenNroPedido/"))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"result":[{"Result":"700"}]}""", Encoding.UTF8, "application/json")
+                });
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"result":[{"ID_PEDIDO":"OK-700"}]}""", Encoding.UTF8, "application/json")
+            });
+        });
+
+        // Vendedor divergente no ERP
+        var sellerMismatch = new StubConfirmationLookup(new ErpOrderConfirmation(
+            ConfirmedInErp: false,
+            ErpPedidoId: "OK-700",
+            NroPedido: "700",
+            ErpStatus: "ABERTO",
+            IdVen: 3771,
+            ErpTipo: "DAV",
+            TipoCompativel: true,
+            IdOpe: 326,
+            VendedorCompativel: false,
+            OperadorCompativel: true));
+
+        var adapter1 = new NereusIntegrationAdapter(
+            new AppOptions { ErpWriteEnabled = true, NereusIntermediaryBaseUrl = "http://homolog-anserver.local:8888" },
+            new StubHttpClientFactory(handler),
+            sellerMismatch,
+            NullLogger<NereusIntegrationAdapter>.Instance);
+
+        var res1 = await adapter1.SendOrderAsync(BuildSampleOrder("DAV") with { IdVen = 326, IdOpe = 326 }, CancellationToken.None);
+        Assert.False(res1.Accepted);
+        Assert.Equal("ERP_SELLER_MISMATCH", res1.Code);
+        Assert.Equal(326L, sellerMismatch.LastExpectedIdVen);
+        Assert.Equal(326L, sellerMismatch.LastExpectedIdOpe);
+
+        // Operador divergente no ERP
+        var opeMismatch = new StubConfirmationLookup(new ErpOrderConfirmation(
+            ConfirmedInErp: false,
+            ErpPedidoId: "OK-700",
+            NroPedido: "700",
+            ErpStatus: "ABERTO",
+            IdVen: 326,
+            ErpTipo: "DAV",
+            TipoCompativel: true,
+            IdOpe: 999,
+            VendedorCompativel: true,
+            OperadorCompativel: false));
+
+        var adapter2 = new NereusIntegrationAdapter(
+            new AppOptions { ErpWriteEnabled = true, NereusIntermediaryBaseUrl = "http://homolog-anserver.local:8888" },
+            new StubHttpClientFactory(handler),
+            opeMismatch,
+            NullLogger<NereusIntegrationAdapter>.Instance);
+
+        var res2 = await adapter2.SendOrderAsync(BuildSampleOrder("DAV") with { IdVen = 326, IdOpe = 326 }, CancellationToken.None);
+        Assert.False(res2.Accepted);
+        Assert.Equal("ERP_OPERATOR_MISMATCH", res2.Code);
     }
 }

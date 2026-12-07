@@ -175,7 +175,10 @@ public sealed record ErpOrderConfirmation(
     bool VinculoComercialValido = true,
     bool SituacaoCompativel = true,
     string? ErpTipo = null,
-    bool TipoCompativel = true);
+    bool TipoCompativel = true,
+    long? IdOpe = null,
+    bool VendedorCompativel = true,
+    bool OperadorCompativel = true);
 
 public interface IErpOrderConfirmationLookup
 {
@@ -184,7 +187,9 @@ public interface IErpOrderConfirmationLookup
         string operationUuid,
         string? candidateErpPedidoId,
         CancellationToken ct,
-        string? expectedNativeTipo = null);
+        string? expectedNativeTipo = null,
+        long? expectedIdVen = null,
+        long? expectedIdOpe = null);
 
     Task<long?> GetPgtoAgendaIdAsync(long? idPdv, long idPgto, CancellationToken ct) => Task.FromResult<long?>(null);
     Task<long?> GetPdvPgtoIdAsync(long? idPdv, long idPgto, CancellationToken ct) => Task.FromResult<long?>(null);

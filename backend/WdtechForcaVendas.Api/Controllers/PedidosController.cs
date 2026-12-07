@@ -27,23 +27,19 @@ public sealed class PedidosController(
         return (idEmp, idVen, role is "Admin" or "Gerente", username, role);
     }
 
-    private static (long EffectiveVen, long EffectiveOpe, bool UnauthorizedSellerOverride) ResolveOrderSellerAndOperator(
+    private static (long EffectiveVen, bool UnauthorizedSellerOverride) ResolveOrderSeller(
         CreateLocalOrderRequest request,
         long userIdVen,
         bool isPrivileged)
     {
         if (!isPrivileged && request.IdVen.HasValue && request.IdVen.Value > 0 && request.IdVen.Value != userIdVen)
-            return (0, 0, true);
+            return (0, true);
 
         var effectiveVen = isPrivileged
             ? (request.IdVen.HasValue && request.IdVen.Value > 0 ? request.IdVen.Value : userIdVen)
             : userIdVen;
 
-        var effectiveOpe = request.IdOpe.HasValue && request.IdOpe.Value > 0
-            ? request.IdOpe.Value
-            : (userIdVen > 0 ? userIdVen : effectiveVen);
-
-        return (effectiveVen, effectiveOpe, false);
+        return (effectiveVen, false);
     }
 
     [HttpPost("revalidar")]
@@ -52,9 +48,12 @@ public sealed class PedidosController(
         CancellationToken ct)
     {
         var (idEmp, idVen, isPriv, _, _) = GetContext();
-        var (effectiveVen, _, unauthorizedOverride) = ResolveOrderSellerAndOperator(request, idVen, isPriv);
+        var (effectiveVen, unauthorizedOverride) = ResolveOrderSeller(request, idVen, isPriv);
         if (unauthorizedOverride)
             return Forbid();
+
+        // Operador (ID_OPE) resolvido exclusivamente no backend — nunca aceita valor arbitrário do frontend
+        var effectiveOpe = await ansgRepo.ResolveActiveOperatorIdAsync(idVen, effectiveVen, ct);
 
         var approval = !string.IsNullOrWhiteSpace(request.OperationUuid)
             ? localDb.GetValidDiscountApproval(request.OperationUuid, idEmp, effectiveVen)
@@ -65,7 +64,8 @@ public sealed class PedidosController(
             ct,
             idVenStrictScope: isPriv ? null : idVen,
             verifiedApproval: approval,
-            idVenOrder: effectiveVen);
+            idVenOrder: effectiveVen,
+            idOpeOrder: effectiveOpe);
         return Ok(result);
     }
 
@@ -80,9 +80,12 @@ public sealed class PedidosController(
         using var _lock = await concurrencyGuard.AcquireAsync(request.OperationUuid, ct);
 
         var (idEmp, idVen, isPriv, username, role) = GetContext();
-        var (effectiveVen, effectiveOpe, unauthorizedOverride) = ResolveOrderSellerAndOperator(request, idVen, isPriv);
+        var (effectiveVen, unauthorizedOverride) = ResolveOrderSeller(request, idVen, isPriv);
         if (unauthorizedOverride)
             return Forbid();
+
+        // Operador (ID_OPE) resolvido exclusivamente no backend — nunca aceita valor arbitrário do frontend
+        var effectiveOpe = await ansgRepo.ResolveActiveOperatorIdAsync(idVen, effectiveVen, ct);
 
         var approval = localDb.GetValidDiscountApproval(request.OperationUuid, idEmp, effectiveVen);
         var revalidation = await ansgRepo.RevalidateOrderAsync(
@@ -91,7 +94,8 @@ public sealed class PedidosController(
             ct,
             idVenStrictScope: isPriv ? null : idVen,
             verifiedApproval: approval,
-            idVenOrder: effectiveVen);
+            idVenOrder: effectiveVen,
+            idOpeOrder: effectiveOpe);
         var (order, wasDuplicate) = localDb.UpsertLocalOrder(request, idEmp, effectiveVen, revalidation, effectiveOpe);
 
         // Consome a liberação gerencial ao finalizar o pedido (impede reutilização indevida)
@@ -132,13 +136,20 @@ public sealed class PedidosController(
         var expectedTipo = DataSnapProtocolMapper.TryResolveNativeOrderType(order.Tipo, out var resolvedTipo, out _)
             ? resolvedTipo
             : null;
-        var existingInErp = await ansgRepo.ConfirmOrderExistsAsync(order.IdEmp, order.OperationUuid, null, ct, expectedTipo);
-        if (!existingInErp.TipoCompativel && !string.IsNullOrWhiteSpace(existingInErp.ErpPedidoId))
+        var existingInErp = await ansgRepo.ConfirmOrderExistsAsync(
+            order.IdEmp, order.OperationUuid, null, ct,
+            expectedNativeTipo: expectedTipo, expectedIdVen: order.IdVen, expectedIdOpe: order.IdOpe);
+        if (!string.IsNullOrWhiteSpace(existingInErp.ErpPedidoId)
+            && (!existingInErp.TipoCompativel || !existingInErp.VendedorCompativel || !existingInErp.OperadorCompativel))
         {
-            var mismatchMsg = $"Modalidade divergente no Nereus: esperado {expectedTipo}, gravado {existingInErp.ErpTipo ?? "desconhecido"}. Retransmissão bloqueada para evitar duplicidade.";
+            var (code, mismatchMsg) = !existingInErp.TipoCompativel
+                ? ("ERP_ORDER_TYPE_MISMATCH", $"Modalidade divergente no Nereus: esperado {expectedTipo}, gravado {existingInErp.ErpTipo ?? "desconhecido"}. Retransmissão bloqueada para evitar duplicidade.")
+                : !existingInErp.VendedorCompativel
+                    ? ("ERP_SELLER_MISMATCH", $"Vendedor divergente no Nereus: esperado #{order.IdVen}, gravado #{existingInErp.IdVen ?? 0}. Retransmissão bloqueada para evitar duplicidade.")
+                    : ("ERP_OPERATOR_MISMATCH", $"Operador divergente no Nereus: esperado #{order.IdOpe ?? order.IdVen}, gravado #{existingInErp.IdOpe ?? 0}. Retransmissão bloqueada para evitar duplicidade.");
             localDb.UpdateOrderIntegrationState(order.OperationUuid, "resultado_desconhecido", existingInErp.ErpPedidoId, mismatchMsg, erpIntegrado: false, revalidation: order.UltimaRevalidacao);
             var mismatchOrder = localDb.GetLocalOrder(order.OperationUuid, idEmp, isPriv, idVen)!;
-            return Conflict(new { order = mismatchOrder, integrated = false, code = "ERP_ORDER_TYPE_MISMATCH", message = mismatchMsg });
+            return Conflict(new { order = mismatchOrder, integrated = false, code, message = mismatchMsg });
         }
         if (existingInErp.PendenciaFinanceira && !string.IsNullOrWhiteSpace(existingInErp.ErpPedidoId))
         {
@@ -190,13 +201,15 @@ public sealed class PedidosController(
             IdVen: order.IdVen,
             IdOpe: order.IdOpe);
 
+        var resolvedOpeSync = await ansgRepo.ResolveActiveOperatorIdAsync(idVen, order.IdVen, ct);
         var reval = await ansgRepo.RevalidateOrderAsync(
             idEmp,
             revalReq,
             ct,
             idVenStrictScope: isPriv ? null : idVen,
             verifiedApproval: approval,
-            idVenOrder: order.IdVen);
+            idVenOrder: order.IdVen,
+            idOpeOrder: resolvedOpeSync);
         if (!reval.IsValid)
         {
             var errorDetails = reval.Issues
@@ -341,13 +354,20 @@ public sealed class PedidosController(
         var expectedTipo = DataSnapProtocolMapper.TryResolveNativeOrderType(order.Tipo, out var resolvedTipo, out _)
             ? resolvedTipo
             : null;
-        var confirm = await ansgRepo.ConfirmOrderExistsAsync(order.IdEmp, order.OperationUuid, order.ErpPedidoId, ct, expectedTipo);
-        if (!confirm.TipoCompativel && !string.IsNullOrWhiteSpace(confirm.ErpPedidoId))
+        var confirm = await ansgRepo.ConfirmOrderExistsAsync(
+            order.IdEmp, order.OperationUuid, order.ErpPedidoId, ct,
+            expectedNativeTipo: expectedTipo, expectedIdVen: order.IdVen, expectedIdOpe: order.IdOpe);
+        if (!string.IsNullOrWhiteSpace(confirm.ErpPedidoId)
+            && (!confirm.TipoCompativel || !confirm.VendedorCompativel || !confirm.OperadorCompativel))
         {
-            var mismatchMsg = $"Pedido localizado no Nereus com modalidade divergente: esperado {expectedTipo}, gravado {confirm.ErpTipo ?? "desconhecido"}. Não marcado como integrado.";
+            var (code, mismatchMsg) = !confirm.TipoCompativel
+                ? ("ERP_ORDER_TYPE_MISMATCH", $"Pedido localizado no Nereus com modalidade divergente: esperado {expectedTipo}, gravado {confirm.ErpTipo ?? "desconhecido"}. Não marcado como integrado.")
+                : !confirm.VendedorCompativel
+                    ? ("ERP_SELLER_MISMATCH", $"Pedido localizado no Nereus com vendedor divergente: esperado #{order.IdVen}, gravado #{confirm.IdVen ?? 0}. Não marcado como integrado.")
+                    : ("ERP_OPERATOR_MISMATCH", $"Pedido localizado no Nereus com operador divergente: esperado #{order.IdOpe ?? order.IdVen}, gravado #{confirm.IdOpe ?? 0}. Não marcado como integrado.");
             localDb.UpdateOrderIntegrationState(order.OperationUuid, "resultado_desconhecido", confirm.ErpPedidoId, mismatchMsg, erpIntegrado: false, revalidation: order.UltimaRevalidacao);
             var updatedMismatch = localDb.GetLocalOrder(order.OperationUuid, idEmp, isPriv, idVen)!;
-            return Ok(new { found = true, order = updatedMismatch, code = "ERP_ORDER_TYPE_MISMATCH", message = mismatchMsg });
+            return Ok(new { found = true, order = updatedMismatch, code, message = mismatchMsg });
         }
         if (confirm.ConfirmedInErp && !string.IsNullOrWhiteSpace(confirm.ErpPedidoId))
         {
@@ -399,7 +419,9 @@ public sealed class PedidosController(
             var expectedTipo = DataSnapProtocolMapper.TryResolveNativeOrderType(order.Tipo, out var resolvedTipo, out _)
                 ? resolvedTipo
                 : null;
-            var confirm = await ansgRepo.ConfirmOrderExistsAsync(order.IdEmp, order.OperationUuid, order.ErpPedidoId, ct, expectedTipo);
+            var confirm = await ansgRepo.ConfirmOrderExistsAsync(
+                order.IdEmp, order.OperationUuid, order.ErpPedidoId, ct,
+                expectedNativeTipo: expectedTipo, expectedIdVen: order.IdVen, expectedIdOpe: order.IdOpe);
             if (confirm.ConfirmedInErp && !string.IsNullOrWhiteSpace(confirm.ErpPedidoId))
             {
                 var nroReal = !string.IsNullOrWhiteSpace(confirm.NroPedido) ? confirm.NroPedido : confirm.ErpPedidoId;

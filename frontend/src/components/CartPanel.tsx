@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
   BadgeCheck,
@@ -67,9 +68,26 @@ export function CartPanel({
   const [newPgtoParcelas, setNewPgtoParcelas] = useState<number>(1);
   const [sellerPickerOpen, setSellerPickerOpen] = useState(false);
   const [sellerQuery, setSellerQuery] = useState('');
+  const [debouncedSellerQuery, setDebouncedSellerQuery] = useState('');
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSellerQuery(sellerQuery.trim()), 250);
+    return () => clearTimeout(t);
+  }, [sellerQuery]);
+
+  const sellerSearchQuery = useQuery({
+    queryKey: ['vendedores-search', debouncedSellerQuery],
+    queryFn: () => api.getVendedores(debouncedSellerQuery || undefined),
+    enabled: isOnline && (sellerPickerOpen || !cart.vendedor) && debouncedSellerQuery.length > 0,
+    staleTime: 60_000,
+  });
 
   const isPrivileged = user.role === 'Admin' || user.role === 'Gerente';
-  const filteredVendedores = vendedores.filter((v) => {
+  const sellerSource =
+    isOnline && debouncedSellerQuery.length > 0 && sellerSearchQuery.data
+      ? sellerSearchQuery.data
+      : vendedores;
+  const filteredVendedores = sellerSource.filter((v) => {
     const q = sellerQuery.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -114,15 +132,21 @@ export function CartPanel({
   const selectedNewForma = pagamentos.find((p) => p.idPgto === Number(newPgtoId));
   const maxParcelasNew = selectedNewForma ? Math.max(1, selectedNewForma.parcelaQtdeMax) : 1;
 
-  const isOrcamento = cart.tipo === 'ORC';
-  const activeNativeTipo: 'DAV' | 'PRE' | 'DAV-OS' | 'ORC' =
-    cart.tipo === 'ORC'
-      ? 'ORC'
-      : cart.tipo === 'DAV-OS'
-        ? 'DAV-OS'
-        : cart.tipo === 'PRE'
-          ? 'PRE'
-          : 'DAV';
+  const activeNativeTipo: 'DAV' | 'PRE' | 'DAV-OS' | 'ORC' | null =
+    cart.tipo === 'DAV'
+      ? 'DAV'
+      : cart.tipo === 'PRE'
+        ? 'PRE'
+        : cart.tipo === 'DAV-OS'
+          ? 'DAV-OS'
+          : cart.tipo === 'ORC'
+            ? 'ORC'
+            : null;
+  const isOrcamento = activeNativeTipo === 'ORC';
+  const modalityBlockingReason =
+    activeNativeTipo === null
+      ? `Modalidade "${cart.tipo || 'vazia'}" inválida. Selecione DAV, PRE, OS ou ORC.`
+      : null;
 
   // Validação obrigatória de fechamento para VENDA (DAV/PRE/DAV-OS); ORÇAMENTO (ORC) separado
   const paymentBlockingReason = (() => {
@@ -199,7 +223,7 @@ export function CartPanel({
         idVen: cart.vendedor?.idVen ?? null,
         idCli: cart.cliente.idCli,
         clienteNome: cart.cliente.razao,
-        tipo: activeNativeTipo,
+        tipo: activeNativeTipo ?? cart.tipo,
         idPgto: cart.idPgto,
         pgtoDescricao: cart.pgtoDescricao,
         parcelas: cart.parcelas,
@@ -778,6 +802,13 @@ export function CartPanel({
           )}
         </div>
 
+        {modalityBlockingReason && (
+          <div className="flex items-start gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-2.5 py-2 text-[11px] text-rose-300">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{modalityBlockingReason}</span>
+          </div>
+        )}
+
         {sellerBlockingReason && (
           <div className="flex items-start gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-2.5 py-2 text-[11px] text-rose-300">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -837,6 +868,7 @@ export function CartPanel({
               submitting ||
               !cart.cliente ||
               cart.itens.length === 0 ||
+              Boolean(modalityBlockingReason) ||
               Boolean(sellerBlockingReason) ||
               Boolean(paymentBlockingReason) ||
               (hasExcessDiscount && !cart.gerenteAprovador)

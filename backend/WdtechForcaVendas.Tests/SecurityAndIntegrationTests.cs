@@ -304,4 +304,38 @@ public class SecurityAndIntegrationTests : IClassFixture<WebApplicationFactory<P
         var resp = await client.PostAsJsonAsync("/api/pedidos", req);
         Assert.Equal(HttpStatusCode.Forbidden, resp.StatusCode);
     }
+
+    [Fact]
+    public async Task Backend_IgnoresArbitraryIdOpeFromFrontend()
+    {
+        var client = _factory.CreateClient();
+        var loginResp = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest("admin", "Admin@2026"));
+        loginResp.EnsureSuccessStatusCode();
+        var auth = await loginResp.Content.ReadFromJsonAsync<LoginResponse>();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", auth!.Token);
+
+        var opUuid = Guid.NewGuid().ToString();
+        var req = new CreateLocalOrderRequest(
+            OperationUuid: opUuid,
+            IdCli: 1,
+            ClienteNome: "Cliente Operador",
+            Tipo: "DAV",
+            IdPgto: 1,
+            PgtoDescricao: "DINHEIRO",
+            Parcelas: 1,
+            Observacoes: null,
+            SalvarComoRascunho: true,
+            GerenteAprovador: null,
+            MotivoLiberacaoDesconto: null,
+            Itens: [new OrderItemInputDto(1, "Prod", null, "UN", 1, 10m, 0, 5, false)],
+            IdVen: 326,
+            IdOpe: 99999);
+
+        var resp = await client.PostAsJsonAsync("/api/pedidos", req);
+        resp.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        var savedOpe = doc.RootElement.GetProperty("order").GetProperty("idOpe").GetInt64();
+        Assert.NotEqual(99999L, savedOpe);
+        Assert.Equal(326L, savedOpe);
+    }
 }

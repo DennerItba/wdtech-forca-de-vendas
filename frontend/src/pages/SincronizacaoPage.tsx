@@ -182,7 +182,6 @@ export function SincronizacaoPage({
       await api.salvarPedido({
         operationUuid: order.operationUuid,
         idVen: order.idVen > 0 ? order.idVen : null,
-        idOpe: order.idOpe ?? null,
         idCli: order.idCli,
         clienteNome: order.clienteNome,
         tipo: order.tipo,

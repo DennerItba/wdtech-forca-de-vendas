@@ -61,12 +61,13 @@ type TabKey =
   | 'admin-area'
   | 'sobre';
 
-function normalizeOrderType(tipo?: string | null): NativeOrderType {
+function resolveStrictOrderType(tipo?: string | null): NativeOrderType | null {
   const t = (tipo || '').trim().toUpperCase();
+  if (t === 'DAV') return 'DAV';
   if (t === 'PRE') return 'PRE';
   if (t === 'DAV-OS' || t === 'OS') return 'DAV-OS';
   if (t === 'ORC' || t === 'ORCAMENTO') return 'ORC';
-  return 'DAV';
+  return null;
 }
 
 function createEmptyCart(vendedor: CartState['vendedor'] = null): CartState {
@@ -153,7 +154,8 @@ export default function App() {
     loadCartFromIdb()
       .then((saved) => {
         if (saved && saved.operationUuid) {
-          setCart({ ...saved, tipo: normalizeOrderType(saved.tipo) });
+          const strictTipo = resolveStrictOrderType(saved.tipo);
+          setCart({ ...saved, tipo: strictTipo ?? (saved.tipo as NativeOrderType) });
         } else {
           setCart(createEmptyCart());
         }
@@ -303,7 +305,7 @@ export default function App() {
         crediarioLiberado: false,
         bloqueado: false,
       },
-      tipo: normalizeOrderType(order.tipo),
+      tipo: resolveStrictOrderType(order.tipo) ?? (order.tipo as NativeOrderType),
       idPgto: order.idPgto ?? null,
       pgtoDescricao: order.pgtoDescricao ?? '',
       parcelas: order.parcelas || 1,
@@ -329,6 +331,11 @@ export default function App() {
 
   const handleSubmitOrder = async (asDraft: boolean) => {
     if (!user || !cart.cliente || cart.itens.length === 0) return;
+    const exactTipo = resolveStrictOrderType(cart.tipo);
+    if (!exactTipo) {
+      showToast(`Modalidade de pedido "${cart.tipo || 'vazia'}" inválida. Selecione DAV, PRE, OS ou ORC.`);
+      return;
+    }
     if (!asDraft && (!cart.vendedor || cart.vendedor.idVen <= 0)) {
       showToast('Selecione um vendedor ativo do Nereus antes de finalizar a venda.');
       return;
@@ -342,14 +349,11 @@ export default function App() {
     );
     const vrTotal = Math.max(0, subtotal - vrDesconto);
     const effectiveIdVen = cart.vendedor?.idVen ?? null;
-    const linkedOperator = vendedores.find((v) => v.idVen === user.idVen)?.idVen ?? null;
-    const effectiveIdOpe = cart.idOpe ?? linkedOperator ?? effectiveIdVen;
-    const exactTipo = normalizeOrderType(cart.tipo);
 
+    // Operador (ID_OPE) é resolvido exclusivamente no backend; nunca enviado arbitrariamente pelo frontend
     const payload = {
       operationUuid: cart.operationUuid,
       idVen: effectiveIdVen,
-      idOpe: effectiveIdOpe,
       idCli: cart.cliente.idCli,
       clienteNome: cart.cliente.razao,
       tipo: exactTipo,
@@ -364,6 +368,8 @@ export default function App() {
       itens: cart.itens,
     };
 
+    let shouldClearCart = false;
+
     try {
       if (isOnline) {
         if (!asDraft) {
@@ -374,23 +380,29 @@ export default function App() {
           try {
             const syncRes = await api.sincronizarPedido(res.order.operationUuid);
             showToast(syncRes.message || 'Pedido enviado com sucesso!');
-            qc.invalidateQueries({ queryKey: ['erp-orders'] });
+            if (syncRes.integrated) {
+              shouldClearCart = true;
+              qc.invalidateQueries({ queryKey: ['erp-orders'] });
+            }
           } catch (syncErr) {
+            // Falha na transmissão: NÃO apagar o carrinho!
             const errMsg =
               syncErr instanceof Error && syncErr.message
                 ? syncErr.message
-                : 'Pedido pendente de envio.';
+                : 'Falha na transmissão ao Nereus. Carrinho preservado para correção ou reenvio.';
             showToast(errMsg);
           }
+        } else if (!asDraft && (res.order.status === 'confirmado' || res.wasDuplicate)) {
+          shouldClearCart = true;
+          showToast(res.wasDuplicate ? 'Pedido já registrado anteriormente.' : 'Pedido enviado com sucesso!');
         } else {
+          // Rascunho salvo ou rejeitado na validação: NÃO apagar o carrinho!
           showToast(
             asDraft
               ? 'Rascunho salvo com sucesso.'
-              : res.wasDuplicate
-                ? 'Pedido já registrado anteriormente.'
-                : res.order.status === 'rejeitado'
-                  ? `Pedido não enviado: ${res.order.erpMensagem || 'verifique os itens do pedido.'}`
-                  : 'Pedido pendente de envio.'
+              : res.order.status === 'rejeitado'
+                ? `Pedido não enviado: ${res.order.erpMensagem || 'verifique os dados do pedido.'}`
+                : 'Pedido pendente de envio.'
           );
         }
         qc.invalidateQueries({ queryKey: ['local-orders'] });
@@ -398,37 +410,43 @@ export default function App() {
       } else {
         throw new Error('offline');
       }
-    } catch {
-      const offlineOrder: LocalOrder = {
-        operationUuid: cart.operationUuid,
-        idEmp: user.idEmp,
-        idVen: effectiveIdVen ?? 0,
-        idOpe: effectiveIdOpe,
-        idCli: cart.cliente.idCli,
-        clienteNome: cart.cliente.razao,
-        tipo: exactTipo,
-        status: asDraft ? 'rascunho' : 'pendente',
-        idPgto: cart.idPgto,
-        pgtoDescricao: cart.pgtoDescricao,
-        parcelas: cart.parcelas,
-        pagamentos: cart.pagamentos ?? [],
-        observacoes: cart.observacoes,
-        subtotal,
-        vrDesconto,
-        perDesconto: subtotal > 0 ? Number(((vrDesconto / subtotal) * 100).toFixed(2)) : 0,
-        vrTotal,
-        itens: cart.itens,
-        erpIntegrado: false,
-        erpMensagem: 'Aguardando conexão com o servidor.',
-        createdAtUtc: new Date().toISOString(),
-        updatedAtUtc: new Date().toISOString(),
-        offlineOnly: true,
-      };
-      await saveOfflineOrder(offlineOrder);
-      showToast('Aguardando conexão com o servidor. Pedido pendente de envio.');
+    } catch (err) {
+      const apiErr = err as Error & { status?: number };
+      // Se foi erro HTTP retornado pela API online (ex.: 400/403/422), NÃO gravar offline e NÃO apagar carrinho!
+      if (isOnline && typeof apiErr?.status === 'number') {
+        showToast(apiErr.message || 'Falha na validação do pedido. Carrinho preservado.');
+      } else {
+        const offlineOrder: LocalOrder = {
+          operationUuid: cart.operationUuid,
+          idEmp: user.idEmp,
+          idVen: effectiveIdVen ?? 0,
+          idCli: cart.cliente.idCli,
+          clienteNome: cart.cliente.razao,
+          tipo: exactTipo,
+          status: asDraft ? 'rascunho' : 'pendente',
+          idPgto: cart.idPgto,
+          pgtoDescricao: cart.pgtoDescricao,
+          parcelas: cart.parcelas,
+          pagamentos: cart.pagamentos ?? [],
+          observacoes: cart.observacoes,
+          subtotal,
+          vrDesconto,
+          perDesconto: subtotal > 0 ? Number(((vrDesconto / subtotal) * 100).toFixed(2)) : 0,
+          vrTotal,
+          itens: cart.itens,
+          erpIntegrado: false,
+          erpMensagem: 'Aguardando conexão com o servidor.',
+          createdAtUtc: new Date().toISOString(),
+          updatedAtUtc: new Date().toISOString(),
+          offlineOnly: true,
+        };
+        await saveOfflineOrder(offlineOrder);
+        shouldClearCart = !asDraft;
+        showToast('Aguardando conexão com o servidor. Pedido salvo na fila offline.');
+      }
     } finally {
       setSubmitting(false);
-      if (!asDraft) {
+      if (!asDraft && shouldClearCart) {
         const fresh = createEmptyCart(cart.vendedor ?? null);
         setCart(fresh);
         saveCartToIdb(fresh).catch(() => {});
@@ -477,7 +495,7 @@ export default function App() {
         crediarioLiberado: true,
         bloqueado: false,
       },
-      tipo: normalizeOrderType(cab.tipo),
+      tipo: resolveStrictOrderType(cab.tipo) ?? (cab.tipo as NativeOrderType),
       idPgto: detail.pagamentos[0]?.idPgto ?? null,
       pgtoDescricao: detail.pagamentos.map((p) => p.descricao).join(' + '),
       parcelas: 1,

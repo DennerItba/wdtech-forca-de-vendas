@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   ArrowUpDown,
+  BadgeCheck,
   Barcode,
   Box,
   CheckCircle2,
@@ -73,6 +75,37 @@ export function ProdutosPage({
   const [page, setPage] = useState(1);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [offlineProducts, setOfflineProducts] = useState<Produto[]>([]);
+  const [gateSellerQuery, setGateSellerQuery] = useState('');
+  const [debouncedGateSellerQuery, setDebouncedGateSellerQuery] = useState('');
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedGateSellerQuery(gateSellerQuery.trim()), 250);
+    return () => clearTimeout(t);
+  }, [gateSellerQuery]);
+
+  const gateSellerSearch = useQuery({
+    queryKey: ['vendedores-gate', debouncedGateSellerQuery],
+    queryFn: () => api.getVendedores(debouncedGateSellerQuery || undefined),
+    enabled: mode === 'novo-pedido' && !cart.vendedor && isOnline && debouncedGateSellerQuery.length > 0,
+    staleTime: 60_000,
+  });
+
+  const gateSellerList = useMemo(() => {
+    const src =
+      isOnline && debouncedGateSellerQuery.length > 0 && gateSellerSearch.data
+        ? gateSellerSearch.data
+        : vendedores;
+    const q = gateSellerQuery.trim().toLowerCase();
+    if (!q) return src;
+    return src.filter(
+      (v) =>
+        String(v.idVen).includes(q) ||
+        v.nome.toLowerCase().includes(q) ||
+        (v.fantasia ?? '').toLowerCase().includes(q)
+    );
+  }, [isOnline, debouncedGateSellerQuery, gateSellerSearch.data, vendedores, gateSellerQuery]);
+
+  const requiresSellerBeforeSale = mode === 'novo-pedido' && (!cart.vendedor || cart.vendedor.idVen <= 0);
 
   const handleViewMode = (next: CatalogViewMode) => {
     setViewMode(next);
@@ -178,6 +211,68 @@ export function ProdutosPage({
 
   return (
     <div className="space-y-4 animate-fade-in">
+      {mode === 'novo-pedido' && requiresSellerBeforeSale && (
+        <Card className="p-4 border-amber-500/40 bg-amber-500/5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+              <div>
+                <h3 className="text-sm font-bold text-amber-200">
+                  Identifique o Vendedor Ativo do Nereus antes de iniciar a venda
+                </h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Pesquise pelo código ou nome entre todos os vendedores ativos autorizados no cadastro do Nereus.
+                </p>
+              </div>
+            </div>
+            <Badge tone="amber">{gateSellerList.length} vendedor(es)</Badge>
+          </div>
+
+          {vendedores.length === 0 ? (
+            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
+              Usuário sem vendedor ativo vinculado no Nereus. Solicite a regularização ao administrador.
+            </div>
+          ) : (
+            <>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+                <Input
+                  placeholder="Pesquisar vendedor autorizado por nome ou código..."
+                  value={gateSellerQuery}
+                  onChange={(e) => setGateSellerQuery(e.target.value)}
+                  className="pl-9 h-10"
+                />
+              </div>
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3 max-h-56 overflow-y-auto pr-1">
+                {gateSellerList.map((v) => {
+                  const displayName = v.fantasia?.trim() || v.nome;
+                  return (
+                    <button
+                      key={v.idVen}
+                      type="button"
+                      onClick={() => {
+                        onUpdateCart((prev) => ({
+                          ...prev,
+                          vendedor: { idVen: v.idVen, nome: displayName },
+                        }));
+                        setGateSellerQuery('');
+                      }}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-left text-xs hover:border-[#00C8FF]/50 hover:bg-[#005BFF]/10 transition-all cursor-pointer"
+                    >
+                      <span className="truncate font-semibold">
+                        <span className="font-mono text-[11px] text-[#00C8FF] mr-1.5">#{v.idVen}</span>
+                        {displayName}
+                      </span>
+                      <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-emerald-400 opacity-75" />
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </Card>
+      )}
+
       {mode === 'novo-pedido' && (
         <Card className="p-3.5 border-[#00C8FF]/20">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">

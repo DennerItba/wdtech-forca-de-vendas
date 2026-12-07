@@ -322,7 +322,9 @@ public sealed class NereusIntegrationAdapter(
                         order.OperationUuid,
                         candidateId,
                         ct,
-                        expectedNativeTipo: nativeTipo);
+                        expectedNativeTipo: nativeTipo,
+                        expectedIdVen: order.IdVen,
+                        expectedIdOpe: order.IdOpe);
 
                     if (!confirmation.ConfirmedInErp
                         || string.IsNullOrWhiteSpace(confirmation.ErpPedidoId)
@@ -331,31 +333,41 @@ public sealed class NereusIntegrationAdapter(
                         || !confirmation.TotaisConciliados
                         || !confirmation.VinculoComercialValido
                         || !confirmation.SituacaoCompativel
-                        || !confirmation.TipoCompativel)
+                        || !confirmation.TipoCompativel
+                        || !confirmation.VendedorCompativel
+                        || !confirmation.OperadorCompativel)
                     {
                         sw.Stop();
                         var failCode = !confirmation.TipoCompativel
                             ? "ERP_ORDER_TYPE_MISMATCH"
-                            : confirmation.SemNumeracao
-                                ? "ERP_ORDER_NUMBER_ZERO"
-                                : confirmation.PendenciaFinanceira
-                                    ? "ERP_FINANCIAL_PENDING"
-                                    : !confirmation.TotaisConciliados
-                                        ? "ERP_TOTALS_MISMATCH"
-                                        : !confirmation.VinculoComercialValido
-                                            ? "ERP_COMMERCIAL_LINK_MISMATCH"
-                                            : !confirmation.SituacaoCompativel
-                                                ? "ERP_STATUS_INCOMPATIBLE"
-                                                : "ERP_CONFIRMATION_NOT_FOUND";
+                            : !confirmation.VendedorCompativel
+                                ? "ERP_SELLER_MISMATCH"
+                                : !confirmation.OperadorCompativel
+                                    ? "ERP_OPERATOR_MISMATCH"
+                                    : confirmation.SemNumeracao
+                                        ? "ERP_ORDER_NUMBER_ZERO"
+                                        : confirmation.PendenciaFinanceira
+                                            ? "ERP_FINANCIAL_PENDING"
+                                            : !confirmation.TotaisConciliados
+                                                ? "ERP_TOTALS_MISMATCH"
+                                                : !confirmation.VinculoComercialValido
+                                                    ? "ERP_COMMERCIAL_LINK_MISMATCH"
+                                                    : !confirmation.SituacaoCompativel
+                                                        ? "ERP_STATUS_INCOMPATIBLE"
+                                                        : "ERP_CONFIRMATION_NOT_FOUND";
                         var failMsg = !confirmation.TipoCompativel
                             ? $"Modalidade divergente no Nereus: esperado {nativeTipo}, gravado {confirmation.ErpTipo ?? "desconhecido"}. Pedido não marcado como integrado."
-                            : confirmation.SemNumeracao
-                                ? "Pedido gravado sem numeração comercial válida no Nereus. Verifique na Gestão de Pedidos."
-                                : confirmation.PendenciaFinanceira
-                                    ? "Pedido gravado no Nereus sem pagamento registrado."
-                                    : !confirmation.TotaisConciliados
-                                        ? "Divergência entre totais de cabeçalho, itens e pagamentos no Nereus."
-                                        : "Aguardando confirmação do Nereus.";
+                            : !confirmation.VendedorCompativel
+                                ? $"Vendedor divergente no Nereus: esperado #{order.IdVen}, gravado #{confirmation.IdVen ?? 0}. Pedido não marcado como integrado."
+                                : !confirmation.OperadorCompativel
+                                    ? $"Operador divergente no Nereus: esperado #{order.IdOpe ?? order.IdVen}, gravado #{confirmation.IdOpe ?? 0}. Pedido não marcado como integrado."
+                                    : confirmation.SemNumeracao
+                                        ? "Pedido gravado sem numeração comercial válida no Nereus. Verifique na Gestão de Pedidos."
+                                        : confirmation.PendenciaFinanceira
+                                            ? "Pedido gravado no Nereus sem pagamento registrado."
+                                            : !confirmation.TotaisConciliados
+                                                ? "Divergência entre totais de cabeçalho, itens e pagamentos no Nereus."
+                                                : "Aguardando confirmação do Nereus.";
                         return new NereusIntegrationResult(
                             Accepted: false,
                             BlockedBySafetyFlag: false,
@@ -394,7 +406,8 @@ public sealed class NereusIntegrationAdapter(
                 {
                     var (_, candidateId, _) = ParseDataSnapResult(rawBody, order.OperationUuid.ToUpperInvariant());
                     var confirmation = await confirmationLookup.ConfirmOrderExistsAsync(
-                        order.IdEmp, order.OperationUuid, candidateId, ct, expectedNativeTipo: nativeTipo);
+                        order.IdEmp, order.OperationUuid, candidateId, ct,
+                        expectedNativeTipo: nativeTipo, expectedIdVen: order.IdVen, expectedIdOpe: order.IdOpe);
 
                     if (confirmation.ConfirmedInErp && !string.IsNullOrWhiteSpace(confirmation.ErpPedidoId))
                     {
@@ -446,7 +459,8 @@ public sealed class NereusIntegrationAdapter(
                     rawBody.Length > 1000 ? rawBody[..1000] : rawBody);
 
                 var postErrConfirm = await confirmationLookup.ConfirmOrderExistsAsync(
-                    order.IdEmp, order.OperationUuid, order.OperationUuid.ToUpperInvariant(), ct, expectedNativeTipo: nativeTipo);
+                    order.IdEmp, order.OperationUuid, order.OperationUuid.ToUpperInvariant(), ct,
+                    expectedNativeTipo: nativeTipo, expectedIdVen: order.IdVen, expectedIdOpe: order.IdOpe);
                 if (postErrConfirm.ConfirmedInErp && !string.IsNullOrWhiteSpace(postErrConfirm.ErpPedidoId))
                 {
                     sw.Stop();
