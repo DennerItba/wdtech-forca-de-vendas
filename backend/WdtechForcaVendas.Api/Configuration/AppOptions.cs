@@ -21,7 +21,7 @@ public sealed class AppOptions
     /// Enquanto false, falhas com resultado desconhecido (timeout/rede/5xx) NUNCA são repetidas automaticamente.
     /// </summary>
     public bool NereusIdempotencyVerified { get; set; } = false;
-    public string AppVersion { get; set; } = "1.0.0-rc.1";
+    public string AppVersion { get; set; } = "2.0.0";
     public DateTime StartedAtUtc { get; set; } = DateTime.UtcNow;
     public bool AllowDevSeed { get; set; } = false;
     public bool SwaggerEnabled { get; set; } = false;

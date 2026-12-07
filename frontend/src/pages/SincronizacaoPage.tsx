@@ -7,6 +7,7 @@ import {
   Clock,
   CloudOff,
   CreditCard,
+  DownloadCloud,
   FileEdit,
   RefreshCw,
   Search,
@@ -19,7 +20,7 @@ import {
 import { ClienteEditorModal } from '@/components/ClienteEditorModal';
 import { Badge, Button, Card } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
-import { deleteOfflineOrder, listOfflineOrders } from '@/lib/indexedDb';
+import { cacheCatalogSnapshot, deleteOfflineOrder, listOfflineOrders } from '@/lib/indexedDb';
 import { formatBRL } from '@/lib/utils';
 import type { LocalOrder, OrderQueueStatus } from '@/types/api';
 
@@ -88,6 +89,33 @@ export function SincronizacaoPage({
   const [filter, setFilter] = useState<FilterTab>('todos');
   const [feedback, setFeedback] = useState<{ type: 'info' | 'warn' | 'err'; text: string } | null>(null);
   const [editingClientId, setEditingClientId] = useState<number | null>(null);
+  const [downloadingPack, setDownloadingPack] = useState(false);
+
+  const handleDownloadOfflinePack = async () => {
+    if (!isOnline) return;
+    setDownloadingPack(true);
+    setFeedback({ type: 'info', text: 'Baixando carga offline (clientes, produtos e formas de pagamento)...' });
+    try {
+      const [cliRes, prodRes, pgtoRes] = await Promise.all([
+        api.searchClientes({ page: 1, pageSize: 200 }),
+        api.searchProdutos({ page: 1, pageSize: 200 }),
+        api.getPagamentos(),
+      ]);
+      await Promise.all([
+        cacheCatalogSnapshot('clientes', cliRes.items),
+        cacheCatalogSnapshot('produtos', prodRes.items),
+        cacheCatalogSnapshot('pagamentos', pgtoRes),
+      ]);
+      setFeedback({
+        type: 'info',
+        text: `Carga offline atualizada: ${cliRes.items.length} clientes, ${prodRes.items.length} produtos e ${pgtoRes.length} formas de pagamento.`,
+      });
+    } catch {
+      setFeedback({ type: 'err', text: 'Não foi possível concluir a carga offline. Verifique a conexão.' });
+    } finally {
+      setDownloadingPack(false);
+    }
+  };
 
   const loadOffline = async () => {
     setOfflineOrders(await listOfflineOrders());
@@ -243,20 +271,31 @@ export function SincronizacaoPage({
             Acompanhe seus pedidos pendentes, enviados ao Nereus e com pendências.
           </p>
         </div>
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() => {
-            loadOffline();
-            if (isOnline) {
-              api.consultarPendentesNereus().catch(() => {});
-            }
-            qc.invalidateQueries({ queryKey: ['local-orders'] });
-          }}
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-          Atualizar
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={!isOnline || downloadingPack}
+            onClick={handleDownloadOfflinePack}
+          >
+            <DownloadCloud className="h-3.5 w-3.5" />
+            {downloadingPack ? 'Baixando carga...' : 'Baixar Carga Offline'}
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              loadOffline();
+              if (isOnline) {
+                api.consultarPendentesNereus().catch(() => {});
+              }
+              qc.invalidateQueries({ queryKey: ['local-orders'] });
+            }}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Atualizar
+          </Button>
+        </div>
       </div>
 
       {/* Filtros comerciais */}

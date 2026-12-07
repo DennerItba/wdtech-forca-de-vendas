@@ -36,6 +36,7 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
   const [sort, setSort] = useState<'nome_asc' | 'nome_desc' | 'cod_asc' | 'cod_desc'>('nome_asc');
   const [page, setPage] = useState(1);
   const [historyClient, setHistoryClient] = useState<Cliente | null>(null);
+  const [clientTab, setClientTab] = useState<'cadastro' | 'historico' | 'financeiro' | 'pedidos' | 'visitas'>('cadastro');
   const [offlineClients, setOfflineClients] = useState<Cliente[]>([]);
   const [editorState, setEditorState] = useState<{ open: boolean; idPes: number | null }>({
     open: false,
@@ -113,7 +114,19 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
   const historyQuery = useQuery({
     queryKey: ['cliente-historico', historyClient?.idCli],
     queryFn: () => api.getClienteHistorico(historyClient!.idCli),
-    enabled: !!historyClient,
+    enabled: !!historyClient && (clientTab === 'historico' || clientTab === 'pedidos'),
+  });
+
+  const financeiroClienteQuery = useQuery({
+    queryKey: ['cliente-financeiro', historyClient?.idCli],
+    queryFn: () => api.getFinanceiroCliente(historyClient!.idCli),
+    enabled: !!historyClient && clientTab === 'financeiro',
+  });
+
+  const visitasClienteQuery = useQuery({
+    queryKey: ['cliente-visitas', historyClient?.idCli],
+    queryFn: () => api.listarVisitas(historyClient!.idCli),
+    enabled: !!historyClient && clientTab === 'visitas',
   });
 
   const items = isError ? sortedOffline : data?.items ?? [];
@@ -337,47 +350,184 @@ export function ClientesPage({ selectedClientId, onSelectClient }: ClientesPageP
         </div>
       )}
 
-      {/* Modal Histórico de Compras */}
+      {/* Central do Cliente em 5 Abas (Cadastro, Histórico, Financeiro, Pedidos, Visitas) */}
       {historyClient && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <Card className="w-full max-w-lg p-5 shadow-2xl animate-fade-in">
-            <div className="mb-4 flex items-center justify-between">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <Card className="w-full max-w-2xl max-h-[88vh] overflow-y-auto p-5 shadow-2xl animate-fade-in">
+            <div className="mb-3 flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
               <div>
-                <h3 className="text-base font-bold">Histórico de Compras</h3>
+                <h3 className="text-base font-extrabold">{historyClient.razao}</h3>
                 <p className="text-xs text-[var(--text-muted)]">
-                  #{historyClient.idCli} • {historyClient.razao}
+                  Cód. #{historyClient.idCli} • {formatDoc(historyClient.cnpj || historyClient.cpf)}
+                  {historyClient.cidade ? ` • ${historyClient.cidade}` : ''}
                 </p>
               </div>
-              <Button variant="ghost" size="icon" onClick={() => setHistoryClient(null)}>
-                <X className="h-4 w-4" />
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    onSelectClient(historyClient);
+                    setHistoryClient(null);
+                  }}
+                >
+                  <ShoppingCart className="h-3.5 w-3.5" />
+                  Novo Pedido
+                </Button>
+                <Button variant="ghost" size="icon" onClick={() => setHistoryClient(null)}>
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
             </div>
-            {historyQuery.isLoading ? (
-              <p className="py-8 text-center text-xs text-[var(--text-muted)]">Carregando histórico...</p>
-            ) : !historyQuery.data || historyQuery.data.length === 0 ? (
-              <p className="py-8 text-center text-xs text-[var(--text-muted)]">
-                Nenhum pedido encontrado para este cliente nesta empresa.
-              </p>
-            ) : (
-              <div className="max-h-80 space-y-2 overflow-y-auto">
-                {historyQuery.data.map((ped) => (
-                  <div
-                    key={ped.idPedido}
-                    className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3 text-xs"
-                  >
-                    <div>
-                      <p className="font-bold">Pedido #{ped.nroPedido}</p>
-                      <p className="text-[var(--text-muted)]">
-                        {ped.dtVenda} • {ped.tipo}
-                      </p>
+
+            <div className="mb-4 flex flex-wrap gap-1.5">
+              {(
+                [
+                  { key: 'cadastro', label: 'Cadastro' },
+                  { key: 'historico', label: 'Histórico' },
+                  { key: 'financeiro', label: 'Financeiro' },
+                  { key: 'pedidos', label: 'Pedidos' },
+                  { key: 'visitas', label: 'Visitas' },
+                ] as const
+              ).map((t) => (
+                <Button
+                  key={t.key}
+                  size="sm"
+                  variant={clientTab === t.key ? 'primary' : 'secondary'}
+                  onClick={() => setClientTab(t.key)}
+                >
+                  {t.label}
+                </Button>
+              ))}
+            </div>
+
+            {clientTab === 'cadastro' && (
+              <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3.5 text-xs sm:grid-cols-2">
+                <p><strong>Razão Social:</strong> {historyClient.razao}</p>
+                <p><strong>Fantasia:</strong> {historyClient.fantasia || '—'}</p>
+                <p><strong>CPF/CNPJ:</strong> {formatDoc(historyClient.cnpj || historyClient.cpf)}</p>
+                <p><strong>Situação:</strong> {historyClient.bloqueado ? 'Bloqueado' : 'Ativo (CLI)'}</p>
+                <p><strong>Telefone:</strong> {historyClient.telefone || historyClient.celular || '—'}</p>
+                <p><strong>E-mail:</strong> {historyClient.email || '—'}</p>
+                <p className="sm:col-span-2">
+                  <strong>Endereço:</strong> {historyClient.endereco || '—'}
+                  {historyClient.bairro ? `, ${historyClient.bairro}` : ''}
+                  {historyClient.cidade ? ` • ${historyClient.cidade}` : ''}
+                </p>
+                <p><strong>Limite Convênio:</strong> {formatBRL(historyClient.limiteCreditoConvenio)}</p>
+                <p><strong>Crediário:</strong> {historyClient.crediarioLiberado ? 'Liberado' : 'Restrito'}</p>
+              </div>
+            )}
+
+            {(clientTab === 'historico' || clientTab === 'pedidos') && (
+              historyQuery.isLoading ? (
+                <p className="py-8 text-center text-xs text-[var(--text-muted)]">Carregando pedidos do cliente...</p>
+              ) : !historyQuery.data || historyQuery.data.length === 0 ? (
+                <p className="py-8 text-center text-xs text-[var(--text-muted)]">
+                  Nenhum pedido registrado para este cliente nesta empresa.
+                </p>
+              ) : (
+                <div className="max-h-80 space-y-2 overflow-y-auto">
+                  {historyQuery.data.map((ped) => (
+                    <div
+                      key={ped.idPedido}
+                      className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3 text-xs"
+                    >
+                      <div>
+                        <p className="font-bold">
+                          {ped.nroPedido && ped.nroPedido.trim() !== '0' ? `Pedido Nº ${ped.nroPedido}` : 'Pedido'}
+                        </p>
+                        <p className="text-[var(--text-muted)]">
+                          {new Date(`${ped.dtVenda}T00:00:00`).toLocaleDateString('pt-BR')} • {ped.tipo}
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="font-bold text-[#00C8FF]">{formatBRL(ped.vrTotal)}</p>
+                        <Badge tone={ped.status === 'FECHADO' ? 'emerald' : 'blue'}>{ped.status}</Badge>
+                      </div>
                     </div>
-                    <div className="text-right">
-                      <p className="font-bold text-[#00C8FF]">{formatBRL(ped.vrTotal)}</p>
-                      <Badge tone={ped.status === 'FECHADO' ? 'emerald' : 'blue'}>{ped.status}</Badge>
+                  ))}
+                </div>
+              )
+            )}
+
+            {clientTab === 'financeiro' && (
+              financeiroClienteQuery.isLoading ? (
+                <p className="py-8 text-center text-xs text-[var(--text-muted)]">Consultando títulos financeiros...</p>
+              ) : !financeiroClienteQuery.data ? (
+                <p className="py-8 text-center text-xs text-[var(--text-muted)]">Sem dados financeiros disponíveis.</p>
+              ) : (
+                <div className="space-y-3 text-xs">
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="rounded-xl border border-[var(--border-subtle)] p-2.5">
+                      <p className="text-[10px] text-[var(--text-muted)]">A Receber</p>
+                      <p className="font-extrabold text-[#00C8FF]">{formatBRL(financeiroClienteQuery.data.totalAReceber)}</p>
+                    </div>
+                    <div className="rounded-xl border border-[var(--border-subtle)] p-2.5">
+                      <p className="text-[10px] text-[var(--text-muted)]">Vencido</p>
+                      <p className="font-extrabold text-rose-400">{formatBRL(financeiroClienteQuery.data.totalVencido)}</p>
+                    </div>
+                    <div className="rounded-xl border border-[var(--border-subtle)] p-2.5">
+                      <p className="text-[10px] text-[var(--text-muted)]">A Vencer</p>
+                      <p className="font-extrabold text-emerald-400">{formatBRL(financeiroClienteQuery.data.totalAVencer)}</p>
                     </div>
                   </div>
-                ))}
-              </div>
+                  {financeiroClienteQuery.data.titulos.length === 0 ? (
+                    <p className="py-4 text-center text-[var(--text-muted)]">Nenhum título em aberto para este cliente.</p>
+                  ) : (
+                    <div className="max-h-60 space-y-1.5 overflow-y-auto">
+                      {financeiroClienteQuery.data.titulos.map((t) => (
+                        <div
+                          key={t.idTitulo}
+                          className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-2.5"
+                        >
+                          <div>
+                            <p className="font-bold">
+                              Doc. {t.nroDocumento || `#${t.idTitulo}`} ({t.parcelaNro}/{t.parcelaQtde})
+                            </p>
+                            <p className="text-[11px] text-[var(--text-muted)]">
+                              Venc.: {t.dataVencimento ? new Date(`${t.dataVencimento}T00:00:00`).toLocaleDateString('pt-BR') : '—'}
+                            </p>
+                          </div>
+                          <div className="text-right">
+                            <p className="font-bold text-[#00C8FF]">{formatBRL(t.valorTitulo)}</p>
+                            <Badge tone={t.situacao === 'VENCIDO' ? 'rose' : 'emerald'}>
+                              {t.situacao === 'VENCIDO' ? `Vencido ${t.diasAtraso}d` : 'A vencer'}
+                            </Badge>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )
+            )}
+
+            {clientTab === 'visitas' && (
+              visitasClienteQuery.isLoading ? (
+                <p className="py-8 text-center text-xs text-[var(--text-muted)]">Carregando histórico de visitas...</p>
+              ) : !visitasClienteQuery.data || visitasClienteQuery.data.length === 0 ? (
+                <p className="py-8 text-center text-xs text-[var(--text-muted)]">
+                  Nenhuma visita registrada para este cliente.
+                </p>
+              ) : (
+                <div className="max-h-72 space-y-2 overflow-y-auto text-xs">
+                  {visitasClienteQuery.data.map((v) => (
+                    <div
+                      key={v.id}
+                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold">
+                          {new Date(v.checkinAtUtc || v.agendadaParaUtc || v.createdAtUtc).toLocaleString('pt-BR')}
+                        </span>
+                        <Badge tone={v.status === 'concluida' ? 'emerald' : 'blue'}>{v.status}</Badge>
+                      </div>
+                      {v.observacoes && <p className="mt-1 text-[var(--text-muted)]">{v.observacoes}</p>}
+                    </div>
+                  ))}
+                </div>
+              )
             )}
           </Card>
         </div>

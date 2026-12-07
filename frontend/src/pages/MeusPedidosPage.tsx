@@ -30,6 +30,7 @@ interface MeusPedidosPageProps {
 
 export function MeusPedidosPage({ isOnline, onEditOrder, onDuplicateOrder }: MeusPedidosPageProps) {
   const [view, setView] = useState<'erp' | 'local'>('erp');
+  const [erpStatusFilter, setErpStatusFilter] = useState<'TODOS' | 'ABERTO' | 'FECHADO' | 'CANCELADO'>('TODOS');
   const [page, setPage] = useState(1);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
@@ -147,8 +148,31 @@ export function MeusPedidosPage({ isOnline, onEditOrder, onDuplicateOrder }: Meu
         </Card>
       ) : (
         <>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { key: 'TODOS', label: 'Todos' },
+                { key: 'ABERTO', label: 'Integrados (Abertos)' },
+                { key: 'FECHADO', label: 'Faturados' },
+                { key: 'CANCELADO', label: 'Cancelados' },
+              ] as const
+            ).map((f) => (
+              <Button
+                key={f.key}
+                size="sm"
+                variant={erpStatusFilter === f.key ? 'primary' : 'secondary'}
+                onClick={() => setErpStatusFilter(f.key)}
+              >
+                {f.label}
+              </Button>
+            ))}
+          </div>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {erpQuery.data.items.map((ped: ErpPedidoResumo) => (
+            {erpQuery.data.items
+              .filter((ped: ErpPedidoResumo) =>
+                erpStatusFilter === 'TODOS' ? true : ped.status.toUpperCase() === erpStatusFilter
+              )
+              .map((ped: ErpPedidoResumo) => (
               <Card
                 key={ped.idPedido}
                 className="flex flex-col justify-between p-4 hover:border-[#00C8FF]/45 transition-all"
