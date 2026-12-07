@@ -157,7 +157,7 @@ export default function App() {
     setCompanyCache('');
     setOfflineVendedores([]);
     if (!user) return;
-    try { setCompanyCache(localStorage.getItem('wdtech:company:' + user.idEmp + ':' + user.id) || ''); } catch {}
+    try { setCompanyCache(localStorage.getItem('wdtech:company:' + user.idEmp + ':' + user.id) || ''); } catch { /* ignore */ }
     loadCartFromIdb().then(saved => {
       if (cancelled) return;
       if (saved && saved.operationUuid) {
@@ -200,7 +200,7 @@ export default function App() {
     const name = ctx.empresaFantasia?.trim() || ctx.empresaRazao?.trim();
     if (name) {
       setCompanyCache(name);
-      try { localStorage.setItem('wdtech:company:' + user.idEmp + ':' + user.id, name); } catch {}
+      try { localStorage.setItem('wdtech:company:' + user.idEmp + ':' + user.id, name); } catch { /* ignore */ }
     }
   }, [user, contextoQuery.data]);
 
