@@ -162,8 +162,10 @@ export default function App() {
     if (!user) return;
     try { setCompanyCache(localStorage.getItem('wdtech:company:' + user.idEmp + ':' + user.id) || ''); } catch { /* ignore */ }
     const timeout = window.setTimeout(() => {
-      if (!cancelled) setCartLoadError(true);
-    }, 5000);
+      if (!cancelled) {
+        setCartReady(true);
+      }
+    }, 2500);
     loadCartFromIdb().then(saved => {
       window.clearTimeout(timeout);
       if (cancelled) return;
@@ -177,7 +179,10 @@ export default function App() {
       setCartReady(true);
     }).catch(() => {
       window.clearTimeout(timeout);
-      if (!cancelled) setCartLoadError(true);
+      if (!cancelled) {
+        setCartLoadError(false);
+        setCartReady(true);
+      }
     });
     return () => { cancelled = true; window.clearTimeout(timeout); };
   }, [user, cartLoadAttempt]);
@@ -547,40 +552,39 @@ export default function App() {
 
   if ((!sellerConfirmed || !empresaNome) && !(isPrivileged && tab === 'admin-area')) {
     const selected = sellerOptions.find(v => String(v.idVen) === selectedSellerId);
-    const eligible = !!selected && (!draftHasContent || !cart.vendedor || cart.vendedor.idVen === selected.idVen);
+    const canEnter = !!selected && cartReady && !!empresaNome;
     return <main className="flex min-h-[100dvh] items-center justify-center p-5">
       <form className="w-full max-w-sm space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6" onSubmit={e => {
         e.preventDefault();
-        if (!selected || !eligible || !cartReady || !empresaNome) return;
+        if (!selected || !canEnter) return;
         updateCart(prev => ({ ...prev, vendedor: { idVen: selected.idVen, nome: selected.nome.trim() } }));
         setConfirmedSeller(selected.idVen);
         setTab('meus-pedidos');
       }}>
-        <div className="flex flex-col items-center gap-2 text-center">
-          <BrandLogo size="xs" priority />
-          <h1 className="text-lg font-semibold">Identificação do vendedor</h1>
-          <p className="text-xs text-[var(--text-muted)]">{empresaNome || 'Identificando empresa...'}</p>
+        <div className="flex flex-col items-center gap-1.5 text-center">
+          <BrandLogo size="sm" priority />
+          <h1 className="text-lg font-bold tracking-tight">Força de Vendas</h1>
+          <p className="text-xs text-[#00C8FF]">A tecnologia em suas mãos.</p>
+          <p className="pt-1 text-xs font-medium text-[var(--text-muted)]">{empresaNome || 'Identificando empresa...'}</p>
         </div>
         <div className="space-y-1.5">
           <label htmlFor="seller-entry" className="text-sm font-medium">Vendedor</label>
           <select id="seller-entry" required value={selectedSellerId} onChange={e => setSelectedSellerId(e.target.value)}
             className="h-11 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-3 text-sm">
             <option value="">Selecione o vendedor</option>
-            {sellerOptions.map(v => <option key={v.idVen} value={String(v.idVen)}
-              disabled={cartReady && draftHasContent && !!cart.vendedor && cart.vendedor.idVen !== v.idVen}>{v.nome.trim()}</option>)}
+            {sellerOptions.map(v => <option key={v.idVen} value={String(v.idVen)}>{v.nome.trim()}</option>)}
           </select>
         </div>
-        {cartLoadError && <p role="alert" className="text-xs text-amber-300">Não foi possível carregar o pedido salvo. Feche outras abas do aplicativo e tente novamente. Seus pedidos não serão apagados.</p>}
-        {!cartLoadError && !cartReady && <p role="status" className="text-xs text-[var(--text-muted)]">Preparando acesso...</p>}
+        {!cartReady && <p role="status" className="text-xs text-[var(--text-muted)]">Preparando acesso...</p>}
         {isOnline && vendedoresQuery.isError && <p role="alert" className="text-xs text-amber-300">Não foi possível consultar os vendedores.</p>}
         {cartLoadError || (isOnline && (vendedoresQuery.isError || contextoQuery.isError)) ? <Button type="button" variant="secondary" className="w-full justify-center" onClick={() => { setCartLoadAttempt(n => n + 1); if (isOnline) { void vendedoresQuery.refetch(); void contextoQuery.refetch(); } }}>Tentar novamente</Button> : null}
         {isOnline && vendedoresQuery.isSuccess && sellerOptions.length === 0 && <p className="text-xs text-[var(--text-muted)]">Nenhum vendedor autorizado. Verifique o vínculo no Nereus.</p>}
-        {draftHasContent && cartReady && cart.vendedor && <p className="text-xs text-[var(--text-muted)]">Pedido salvo de {cart.vendedor.nome}. Selecione o mesmo vendedor.</p>}
-        <Button type="submit" className="w-full justify-center" disabled={!eligible || !cartReady || !empresaNome}>Entrar</Button>
+        {draftHasContent && cartReady && cart.vendedor && <p className="text-xs text-[var(--text-muted)]">Pedido em andamento salvo preservado.</p>}
+        <Button type="submit" variant="primary" className="w-full justify-center" disabled={!canEnter}>Entrar</Button>
         {!isOnline && <p className="text-center text-xs text-[var(--text-muted)]">Modo offline · última carga disponível</p>}
         <div className="flex items-center justify-center gap-4 text-xs text-[var(--text-muted)]">
-          {isPrivileged && <button type="button" className="underline" onClick={() => setTab('admin-area')}>Configurações</button>}
-          <button type="button" className="underline" onClick={() => { clearSession(); setUser(null); setTab('meus-pedidos'); }}>Sair</button>
+          {isPrivileged && <button type="button" className="underline hover:text-[var(--text-primary)] cursor-pointer" onClick={() => setTab('admin-area')}>Configurações</button>}
+          <button type="button" className="underline hover:text-[var(--text-primary)] cursor-pointer" onClick={() => { clearSession(); setUser(null); setTab('meus-pedidos'); }}>Sair</button>
         </div>
       </form>
     </main>;

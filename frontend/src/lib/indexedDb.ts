@@ -72,23 +72,49 @@ function getDb() {
           db.createObjectStore('offlinePreClientes', { keyPath: 'localUuid' });
         }
       },
+      blocking(_cur, _next, event) {
+        (event.target as IDBDatabase | null)?.close();
+        dbPromise = null;
+      },
+      terminated() {
+        dbPromise = null;
+      },
+    }).catch((err) => {
+      dbPromise = null;
+      throw err;
     });
   }
   return dbPromise;
 }
 
+function getCartBackupKey(scope?: string): string {
+  return `wdtech:cart_backup:${scope || activeScope}`;
+}
+
 export async function saveCartToIdb(cart: CartState, scope?: string): Promise<void> {
+  try {
+    localStorage.setItem(getCartBackupKey(scope), JSON.stringify(cart));
+  } catch { /* ignore */ }
   const db = await getDb();
   await db.put('kv', cart, scopedKey('active_cart', scope));
 }
 
 export async function loadCartFromIdb(scope?: string): Promise<CartState | null> {
-  const db = await getDb();
-  const data = await db.get('kv', scopedKey('active_cart', scope));
-  if (data) return data as CartState;
-  // Compatibilidade com carrinho legado apenas na primeira carga
-  const legacy = await db.get('kv', 'active_cart');
-  return (legacy as CartState) || null;
+  try {
+    const db = await getDb();
+    const data = await db.get('kv', scopedKey('active_cart', scope));
+    if (data) return data as CartState;
+    // Compatibilidade com carrinho legado apenas na primeira carga
+    const legacy = await db.get('kv', 'active_cart');
+    if (legacy) return legacy as CartState;
+  } catch {
+    // Fallback não destrutivo para cópia local se o IndexedDB estiver bloqueado
+  }
+  try {
+    const raw = localStorage.getItem(getCartBackupKey(scope));
+    if (raw) return JSON.parse(raw) as CartState;
+  } catch { /* ignore */ }
+  return null;
 }
 
 export async function saveOfflineOrder(order: LocalOrder): Promise<void> {
