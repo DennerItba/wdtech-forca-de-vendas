@@ -3,20 +3,15 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ChevronDown,
   ClipboardList,
-  DollarSign,
   Download,
   Home,
   Info,
   LogOut,
-  MapPin,
   Moon,
   Package,
   PlusCircle,
-  RefreshCw,
   Shield,
-  ShoppingCart,
   Sun,
-  Target,
   Users,
   Wifi,
   WifiOff,
@@ -89,7 +84,7 @@ function createEmptyCart(vendedor: CartState['vendedor'] = null): CartState {
 export default function App() {
   const qc = useQueryClient();
   const [user, setUser] = useState<UserProfile | null>(() => (getStoredToken() ? getStoredUser() : null));
-  const [tab, setTab] = useState<TabKey>('inicio');
+  const [tab, setTab] = useState<TabKey>('meus-pedidos');
   const [darkMode, setDarkMode] = useState(true);
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [cart, setCart] = useState<CartState>(() => createEmptyCart());
@@ -101,6 +96,7 @@ export default function App() {
   const [showSplash, setShowSplash] = useState(true);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [selectingClient, setSelectingClient] = useState(false);
 
   useEffect(() => {
     const t = setTimeout(() => setShowSplash(false), 600);
@@ -284,6 +280,7 @@ export default function App() {
   };
 
   const handleSelectClient = (cli: Cliente) => {
+    setSelectingClient(false);
     updateCart((prev) => ({ ...prev, cliente: cli }));
     showToast(`Cliente ${cli.fantasia || cli.razao} selecionado para o pedido.`);
     setTab('novo-pedido');
@@ -523,17 +520,12 @@ export default function App() {
     showToast('Pedido duplicado com nova identificação. Revalide antes de enviar.');
   };
 
-  const commercialMenu: { key: TabKey; label: string; shortLabel: string; icon: typeof Home }[] = [
-    { key: 'inicio', label: 'Início', shortLabel: 'Início', icon: Home },
-    { key: 'novo-pedido', label: 'Novo Pedido', shortLabel: 'Pedido', icon: PlusCircle },
-    { key: 'carteira', label: 'Minha Carteira', shortLabel: 'Clientes', icon: Users },
-    { key: 'catalogo', label: 'Produtos', shortLabel: 'Produtos', icon: Package },
-    { key: 'meus-pedidos', label: 'Meus Pedidos', shortLabel: 'Pedidos', icon: ClipboardList },
-    { key: 'financeiro', label: 'Financeiro', shortLabel: 'Financ.', icon: DollarSign },
-    { key: 'visitas', label: 'Visitas Comerciais', shortLabel: 'Visitas', icon: MapPin },
-    { key: 'metas', label: 'Metas e Desempenho', shortLabel: 'Metas', icon: Target },
-    { key: 'sincronizacao', label: 'Sincronização', shortLabel: 'Sync', icon: RefreshCw },
+  const commercialMenu: { key: TabKey; label: string; icon: typeof Home }[] = [
+    { key: 'carteira', label: 'Clientes', icon: Users },
+    { key: 'catalogo', label: 'Produtos', icon: Package },
+    { key: 'meus-pedidos', label: 'Vendas', icon: ClipboardList },
   ];
+  const activeMenu = ['novo-pedido', 'carrinho', 'meus-pedidos'].includes(tab) ? 'meus-pedidos' : tab;
 
   return (
     <div className="flex min-h-screen flex-col bg-[var(--bg-primary)]">
@@ -542,7 +534,7 @@ export default function App() {
         {/* Esquerda: Logomarca oficial WDTECH */}
         <button
           type="button"
-          onClick={() => setTab('inicio')}
+          onClick={() => setTab('meus-pedidos')}
           className="flex items-center gap-2 text-left cursor-pointer shrink-0"
         >
           <BrandLogo size="xs" priority />
@@ -661,55 +653,16 @@ export default function App() {
         </div>
       </header>
 
-      <div className="flex flex-1 min-h-0">
-        {/* Menu Lateral Comercial (Desktop & Tablet) */}
-        <aside className="hidden md:flex md:w-60 md:flex-col md:border-r md:border-[#00C8FF]/15 bg-[#030817] text-[#E8EDF5] shrink-0">
-          <nav className="flex-1 space-y-1 p-3">
-            {commercialMenu.map((item) => {
-              const Icon = item.icon;
-              const active = tab === item.key;
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => setTab(item.key)}
-                  className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-all cursor-pointer ${
-                    active
-                      ? 'bg-gradient-to-r from-[#005BFF] to-[#00C8FF] text-white shadow-md shadow-[#005BFF]/25'
-                      : 'text-[#E8EDF5]/75 hover:bg-white/10 hover:text-white'
-                  }`}
-                >
-                  <span className="flex items-center gap-3">
-                    <Icon className="h-4 w-4" />
-                    <span>{item.label}</span>
-                  </span>
-                  {item.key === 'novo-pedido' && cart.itens.length > 0 && (
-                    <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-white/20 px-1.5 text-[11px] font-bold">
-                      {cart.itens.length}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-
-          {isPrivileged && (
-            <div className="border-t border-white/10 p-3">
-              <button
-                type="button"
-                onClick={() => setTab('admin-area')}
-                className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold transition-all cursor-pointer ${
-                  tab === 'admin-area'
-                    ? 'bg-[#7928FF]/25 text-[#00C8FF] border border-[#7928FF]/40'
-                    : 'text-[#E8EDF5]/60 hover:bg-white/10 hover:text-[#E8EDF5]'
-                }`}
-              >
-                <Shield className="h-4 w-4" />
-                <span>Área Administrativa</span>
-              </button>
-            </div>
-          )}
-        </aside>
+      <div className="flex flex-1 min-h-0 flex-col">
+        <nav aria-label="Menu comercial" className="hidden md:flex items-center justify-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
+          {commercialMenu.map((item) => {
+            const Icon = item.icon;
+            return <button key={item.key} type="button" onClick={() => setTab(item.key)}
+              className={`flex items-center gap-2 rounded-xl px-6 py-2.5 text-sm font-semibold ${activeMenu === item.key ? 'bg-[#005BFF] text-white' : 'text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'}`}>
+              <Icon className="h-4 w-4" />{item.label}
+            </button>;
+          })}
+        </nav>
 
         {/* Conteúdo Principal */}
         <main className="flex-1 min-w-0 p-4 pb-24 md:p-6 md:pb-6">
@@ -722,7 +675,17 @@ export default function App() {
             />
           )}
 
-          {(tab === 'novo-pedido' || tab === 'catalogo') && (
+          {tab === 'novo-pedido' && cart.vendedor && (!cart.cliente || selectingClient) && (
+            <div className="mx-auto max-w-3xl space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h1 className="text-xl font-bold">Novo pedido — Cliente</h1>
+                <Button variant="secondary" size="sm" onClick={() => { setSelectingClient(false); setTab('meus-pedidos'); }}>Voltar</Button>
+              </div>
+              <ClientesPage selectionMode selectedClientId={cart.cliente?.idCli} onSelectClient={handleSelectClient} />
+            </div>
+          )}
+
+          {(tab === 'catalogo' || (tab === 'novo-pedido' && (!cart.vendedor || (cart.cliente && !selectingClient)))) && (
             <ProdutosPage
               mode={tab === 'novo-pedido' ? 'novo-pedido' : 'catalogo'}
               cart={cart}
@@ -732,7 +695,7 @@ export default function App() {
               isOnline={isOnline}
               onAddProduct={handleAddProduct}
               onUpdateCart={updateCart}
-              onSelectClientClick={() => setTab('carteira')}
+              onSelectClientClick={() => { setSelectingClient(true); setTab('novo-pedido'); }}
               onOpenCartMobile={() => setTab('carrinho')}
               onSubmitOrder={handleSubmitOrder}
               submitting={submitting}
@@ -758,11 +721,15 @@ export default function App() {
           )}
 
           {tab === 'meus-pedidos' && (
-            <MeusPedidosPage
-              isOnline={isOnline}
-              onEditOrder={handleEditOrder}
-              onDuplicateOrder={handleDuplicateErpOrder}
-            />
+            <div className="mx-auto max-w-5xl space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h1 className="text-xl font-bold">Vendas</h1>
+                <Button onClick={() => { setSelectingClient(false); setTab('novo-pedido'); }}>
+                  <PlusCircle className="h-4 w-4" /> {cart.cliente || cart.itens.length ? 'Continuar pedido' : 'Novo pedido'}
+                </Button>
+              </div>
+              <MeusPedidosPage isOnline={isOnline} onEditOrder={handleEditOrder} onDuplicateOrder={handleDuplicateErpOrder} />
+            </div>
           )}
 
           {tab === 'financeiro' && <FinanceiroPage isOnline={isOnline} />}
@@ -808,15 +775,9 @@ export default function App() {
 
       {/* Barra Inferior Touchscreen (Smartphones) */}
       <nav className="fixed bottom-0 left-0 right-0 z-40 flex items-center justify-around border-t border-[#00C8FF]/15 bg-[#030817]/95 px-1 py-2 text-[#E8EDF5] backdrop-blur-md md:hidden">
-        {[
-          { key: 'inicio' as TabKey, label: 'Início', icon: Home },
-          { key: 'novo-pedido' as TabKey, label: 'Vender', icon: PlusCircle },
-          { key: 'carteira' as TabKey, label: 'Clientes', icon: Users },
-          { key: 'carrinho' as TabKey, label: 'Carrinho', icon: ShoppingCart },
-          { key: 'meus-pedidos' as TabKey, label: 'Pedidos', icon: ClipboardList },
-        ].map((item) => {
+        {commercialMenu.map((item) => {
           const Icon = item.icon;
-          const active = tab === item.key;
+          const active = activeMenu === item.key;
           return (
             <button
               key={item.key}
@@ -828,11 +789,7 @@ export default function App() {
             >
               <Icon className="h-5 w-5" />
               <span>{item.label}</span>
-              {item.key === 'carrinho' && cart.itens.length > 0 && (
-                <span className="absolute right-1 top-0 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#005BFF] px-1 text-[9px] font-bold text-white">
-                  {cart.itens.length}
-                </span>
-              )}
+
             </button>
           );
         })}

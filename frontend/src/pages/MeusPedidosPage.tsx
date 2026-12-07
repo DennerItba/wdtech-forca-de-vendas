@@ -9,6 +9,7 @@ import {
   Eye,
   FileCheck2,
   Monitor,
+  MessageCircle,
   Package,
   Printer,
   RefreshCw,
@@ -382,6 +383,16 @@ export function MeusPedidosPage({ isOnline, onEditOrder, onDuplicateOrder }: Meu
                         <Printer className="h-3.5 w-3.5 text-[#00C8FF]" />
                         PDF / Imprimir
                       </Button>
+                      <a className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white"
+                         href={`https://wa.me/?text=${encodeURIComponent([
+                           'Pedido comercial WDTECH',
+                           detailQuery.data.cabecalho.nroPedido ? 'Pedido ' + detailQuery.data.cabecalho.nroPedido : '',
+                           'Cliente: ' + detailQuery.data.cabecalho.clienteNome,
+                           ...detailQuery.data.itens.map(it => `${it.qtde} ${it.unidade} — ${it.descricao}: ${formatBRL(it.vrTotal)}`),
+                           'Total: ' + formatBRL(detailQuery.data.cabecalho.vrTotal),
+                         ].filter(Boolean).join('\n'))}`} target="_blank" rel="noreferrer">
+                        <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
+                      </a>
                       {onDuplicateOrder && (
                         <Button
                           size="sm"

@@ -6,7 +6,6 @@ import {
   BadgeCheck,
   Barcode,
   Box,
-  CheckCircle2,
   Flame,
   LayoutGrid,
   List,
@@ -14,9 +13,7 @@ import {
   PackageCheck,
   Plus,
   Search,
-  ShoppingCart,
   Tag,
-  UserCheck,
 } from 'lucide-react';
 import { BarcodeScannerModal } from '@/components/BarcodeScannerModal';
 import { CartPanel } from '@/components/CartPanel';
@@ -56,7 +53,6 @@ export function ProdutosPage({
   onAddProduct,
   onUpdateCart,
   onSelectClientClick,
-  onOpenCartMobile,
   onSubmitOrder,
   submitting,
 }: ProdutosPageProps) {
@@ -74,6 +70,7 @@ export function ProdutosPage({
   });
   const [page, setPage] = useState(1);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [productPickerOpen, setProductPickerOpen] = useState(false);
   const [offlineProducts, setOfflineProducts] = useState<Produto[]>([]);
   const [gateSellerQuery, setGateSellerQuery] = useState('');
   const [debouncedGateSellerQuery, setDebouncedGateSellerQuery] = useState('');
@@ -195,10 +192,6 @@ export function ProdutosPage({
 
   const items = isError ? sortedOffline : data?.items ?? [];
   const pageSize = viewMode === 'lista' ? 30 : 24;
-  const cartTotal = cart.itens.reduce(
-    (acc, i) => acc + i.precoUnitario * i.quantidade * (1 - i.descontoPct / 100),
-    0
-  );
 
   const decrementProduct = (idProd: number) => {
     onUpdateCart((prev) => ({
@@ -208,6 +201,47 @@ export function ProdutosPage({
         .filter((x) => x.quantidade > 0),
     }));
   };
+
+  if (mode === 'novo-pedido' && !requiresSellerBeforeSale) {
+    return (
+      <div className="mx-auto max-w-3xl space-y-3">
+        <CartPanel saleFlow cart={cart} user={user} vendedores={vendedores} pagamentos={pagamentos}
+          isOnline={isOnline} onUpdateCart={onUpdateCart} onSelectClientClick={onSelectClientClick}
+          onSubmitOrder={onSubmitOrder} submitting={submitting}
+          productPicker={
+            <section className="space-y-3 border-b border-[var(--border-subtle)] p-3">
+              <Button variant="primary" className="w-full justify-center" onClick={() => setProductPickerOpen(v => !v)}>
+                <Plus className="h-4 w-4" /> {productPickerOpen ? 'Fechar pesquisa de produtos' : 'Adicionar produtos'}
+              </Button>
+              {productPickerOpen && <>
+                <div className="flex gap-2">
+                  <Input autoFocus placeholder="Nome, código ou EAN" value={search} onChange={e => setSearch(e.target.value)} className="min-w-0 flex-1" />
+                  <Button variant="secondary" onClick={() => setScannerOpen(true)}><Barcode className="h-4 w-4" /> Ler</Button>
+                </div>
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {isLoading ? <p className="py-3 text-sm">Buscando produtos...</p> : items.length === 0 ? <p className="py-3 text-sm">Nenhum produto encontrado.</p> : items.map(prod => (
+                    <div key={prod.idProd} className="flex items-center justify-between gap-3 py-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold">{prod.descricao}</p>
+                        <p className="text-xs text-[var(--text-muted)]">{formatBRL(prod.precoPromocional ?? prod.precoVarejo)} / {prod.unidade} · Estoque: {prod.estoqueDisponivel}</p>
+                      </div>
+                      <Button size="sm" disabled={!cart.cliente} onClick={() => onAddProduct(prod, false)}><Plus className="h-4 w-4" /> Adicionar</Button>
+                    </div>
+                  ))}
+                </div>
+                {data && data.totalCount > pageSize && <div className="flex items-center justify-between">
+                  <Button size="sm" variant="secondary" disabled={page <= 1} onClick={() => setPage(p => p - 1)}>Anterior</Button>
+                  <span className="text-xs">Página {page} de {Math.ceil(data.totalCount / pageSize)}</span>
+                  <Button size="sm" variant="secondary" disabled={page * pageSize >= data.totalCount} onClick={() => setPage(p => p + 1)}>Próxima</Button>
+                </div>}
+                <Button variant="secondary" className="w-full" onClick={() => setProductPickerOpen(false)}>Concluir inclusão de produtos</Button>
+              </>}
+            </section>
+          } />
+        <BarcodeScannerModal open={scannerOpen} onClose={() => setScannerOpen(false)} onDetected={code => { setEanFilter(code); setSearch(code); setPage(1); }} />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4 animate-fade-in">
@@ -273,59 +307,7 @@ export function ProdutosPage({
         </Card>
       )}
 
-      {mode === 'novo-pedido' && (
-        <Card className="p-3.5 border-[#00C8FF]/20">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={onSelectClientClick}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold cursor-pointer ${
-                  cart.cliente
-                    ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                    : 'bg-[#005BFF]/20 text-[#00C8FF] border border-[#00C8FF]/35'
-                }`}
-              >
-                {cart.cliente ? <CheckCircle2 className="h-3.5 w-3.5" /> : <UserCheck className="h-3.5 w-3.5" />}
-                1. {cart.cliente ? cart.cliente.fantasia || cart.cliente.razao : 'Selecionar Cliente'}
-              </button>
-              <span className="text-[var(--text-muted)]">→</span>
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold ${
-                  cart.itens.length > 0
-                    ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                    : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
-                }`}
-              >
-                2. Produtos ({cart.itens.length})
-              </span>
-              <span className="text-[var(--text-muted)]">→</span>
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold ${
-                  cart.idPgto
-                    ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                    : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
-                }`}
-              >
-                3. Pagamento & Desconto
-              </span>
-              <span className="text-[var(--text-muted)]">→</span>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-elevated)] px-3 py-1 font-semibold text-[var(--text-muted)]">
-                4. Revisão & Confirmar
-              </span>
-            </div>
-
-            {onOpenCartMobile && (
-              <Button size="sm" variant="primary" className="lg:hidden" onClick={onOpenCartMobile}>
-                <ShoppingCart className="h-3.5 w-3.5" />
-                Revisar ({formatBRL(cartTotal)})
-              </Button>
-            )}
-          </div>
-        </Card>
-      )}
-
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1fr_390px] xl:grid-cols-[1fr_420px]">
+      {!requiresSellerBeforeSale && <div className="grid grid-cols-1 gap-5">
         <div className="space-y-4 min-w-0">
           <Card className="p-4 space-y-3">
             {/* Linha 1: Pesquisa + Leitor + Alternar Lista/Grade */}
@@ -675,20 +657,6 @@ export function ProdutosPage({
           )}
         </div>
 
-        <div className="hidden lg:block lg:sticky lg:top-20 lg:h-[calc(100vh-6.5rem)]">
-          <CartPanel
-            cart={cart}
-            user={user}
-            vendedores={vendedores}
-            pagamentos={pagamentos}
-            isOnline={isOnline}
-            onUpdateCart={onUpdateCart}
-            onSelectClientClick={onSelectClientClick}
-            onSubmitOrder={onSubmitOrder}
-            submitting={submitting}
-          />
-        </div>
-
         <BarcodeScannerModal
           open={scannerOpen}
           onClose={() => setScannerOpen(false)}
@@ -698,7 +666,7 @@ export function ProdutosPage({
             setPage(1);
           }}
         />
-      </div>
+      </div>}
     </div>
   );
 }
