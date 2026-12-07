@@ -85,7 +85,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 SELECT
                     (SELECT COUNT(*) FROM public.cg_emp WHERE ativo = 'SIM'),
                     (SELECT COUNT(*) FROM public.fn_pes p WHERE EXISTS (SELECT 1 FROM public.fn_pes_tipo pt WHERE pt.id_pes = p.id_pes AND pt.tipo = 'CLI')),
-                    (SELECT COUNT(*) FROM public.fn_pes WHERE vendedor = 'SIM'),
+                    (SELECT COUNT(*) FROM public.fn_pes p WHERE p.id_tipo_situacao = 4 AND (p.dt_demissao IS NULL OR p.dt_demissao > CURRENT_DATE) AND (UPPER(p.vendedor) = 'SIM' OR EXISTS (SELECT 1 FROM public.fn_pes_tipo pt WHERE pt.id_pes = p.id_pes AND pt.tipo = 'VEN'))),
                     (SELECT COUNT(*) FROM public.eq_prod_com WHERE id_emp = @idEmp),
                     (SELECT COUNT(*) FROM public.fn_pgto WHERE ativo = 'SIM'),
                     (SELECT COUNT(*) FROM public.vnd_pedido WHERE id_emp = @idEmp);
@@ -218,7 +218,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         const string sql = """
             SELECT p.id_pes, COALESCE(p.razao, ''), p.fantasia, p.email
               FROM public.fn_pes p
-             WHERE COALESCE(p.id_tipo_situacao, 4) = 4
+             WHERE p.id_tipo_situacao = 4
                AND (p.dt_demissao IS NULL OR p.dt_demissao > CURRENT_DATE)
                AND (
                     COALESCE(UPPER(p.vendedor), 'NAO') = 'SIM'
@@ -277,7 +277,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 SELECT 1
                   FROM public.fn_pes p
                  WHERE p.id_pes = @idOpe
-                   AND COALESCE(p.id_tipo_situacao, 4) = 4
+                   AND p.id_tipo_situacao = 4
                    AND (p.dt_demissao IS NULL OR p.dt_demissao > CURRENT_DATE)
                    AND (
                         COALESCE(UPPER(p.vendedor), 'NAO') = 'SIM'
@@ -334,7 +334,8 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     SELECT COALESCE(NULLIF(TRIM(p.fantasia), ''), p.razao)
                       FROM public.fn_pes p
                      WHERE p.id_pes = @idVen
-                       AND COALESCE(p.id_tipo_situacao, 4) = 4
+                       AND p.id_tipo_situacao = 4
+                       AND (p.dt_demissao IS NULL OR p.dt_demissao > CURRENT_DATE)
                        AND (
                             COALESCE(UPPER(p.vendedor), 'NAO') = 'SIM'
                             OR EXISTS (
@@ -1614,7 +1615,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 else
                 {
                     const string sellerSql = """
-                        SELECT COALESCE(p.id_tipo_situacao, 4) AS sit,
+                        SELECT COALESCE(p.id_tipo_situacao, 0) AS sit,
                                (p.dt_demissao IS NOT NULL AND p.dt_demissao <= CURRENT_DATE) AS demitido,
                                (
                                    COALESCE(UPPER(p.vendedor), 'NAO') = 'SIM'
@@ -1661,7 +1662,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     SELECT 1
                       FROM public.fn_pes p
                      WHERE p.id_pes = @idOpe
-                       AND COALESCE(p.id_tipo_situacao, 4) = 4
+                       AND p.id_tipo_situacao = 4
                        AND (p.dt_demissao IS NULL OR p.dt_demissao > CURRENT_DATE)
                      LIMIT 1;
                     """;
