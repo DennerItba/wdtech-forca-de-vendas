@@ -65,6 +65,7 @@ function createEmptyCart(): CartState {
     idPgto: null,
     pgtoDescricao: '',
     parcelas: 1,
+    pagamentos: [],
     observacoes: '',
     itens: [],
   };
@@ -236,6 +237,19 @@ export default function App() {
       idPgto: order.idPgto ?? null,
       pgtoDescricao: order.pgtoDescricao ?? '',
       parcelas: order.parcelas || 1,
+      pagamentos:
+        order.pagamentos && order.pagamentos.length > 0
+          ? order.pagamentos
+          : order.idPgto && order.vrTotal > 0
+            ? [
+                {
+                  idPgto: order.idPgto,
+                  descricao: order.pgtoDescricao ?? '',
+                  valor: order.vrTotal,
+                  parcelas: order.parcelas || 1,
+                },
+              ]
+            : [],
       observacoes: order.observacoes ?? '',
       itens: order.itens,
     }));
@@ -262,6 +276,7 @@ export default function App() {
       idPgto: cart.idPgto,
       pgtoDescricao: cart.pgtoDescricao,
       parcelas: cart.parcelas,
+      pagamentos: cart.pagamentos ?? [],
       observacoes: cart.observacoes,
       salvarComoRascunho: asDraft,
       gerenteAprovador: cart.gerenteAprovador,
@@ -315,6 +330,7 @@ export default function App() {
         idPgto: cart.idPgto,
         pgtoDescricao: cart.pgtoDescricao,
         parcelas: cart.parcelas,
+        pagamentos: cart.pagamentos ?? [],
         observacoes: cart.observacoes,
         subtotal,
         vrDesconto,

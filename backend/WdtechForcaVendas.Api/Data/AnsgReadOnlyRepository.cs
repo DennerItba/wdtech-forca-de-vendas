@@ -1597,12 +1597,23 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 descontoTotal += desc;
             }
 
-            var totalLiquido = Math.Max(0m, subtotal - descontoTotal);
+            var totalLiquido = Math.Max(0m, OrderPaymentValidator.RoundMoney(subtotal - descontoTotal));
             if (limiteCredito.HasValue && limiteCredito.Value > 0 && totalLiquido > limiteCredito.Value)
             {
                 issues.Add(new OrderValidationIssueDto("WARNING", "CREDIT_LIMIT_WARNING",
                     $"Valor do pedido (R$ {totalLiquido:N2}) supera o limite de crédito convênio cadastrado (R$ {limiteCredito.Value:N2})."));
             }
+
+            // Validação obrigatória de fechamento financeiro (somente para VENDA/PEDIDO; ORÇAMENTO e RASCUNHO separados)
+            var configuredEstacaoId = localDb.GetErpConfig().EstacaoId;
+            var authorizedPdvPayments = configuredEstacaoId.HasValue && configuredEstacaoId.Value > 0
+                ? await GetFormasPagamentoAsync(ct, configuredEstacaoId.Value)
+                : Array.Empty<FormaPagamentoDto>();
+            var normalizedPgtos = OrderPaymentValidator.NormalizePayments(
+                req.Pagamentos, req.IdPgto, req.PgtoDescricao, req.Parcelas, totalLiquido);
+            var pgtoValidation = OrderPaymentValidator.Validate(
+                req.Tipo, req.SalvarComoRascunho, totalLiquido, configuredEstacaoId, normalizedPgtos, authorizedPdvPayments);
+            issues.AddRange(pgtoValidation.Issues);
 
             await tx.CommitAsync(ct);
 
@@ -1741,15 +1752,21 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             await using var _t = tx;
 
             const string sql = """
-                SELECT id_pedido, nro_pedido, status
-                  FROM public.vnd_pedido
-                 WHERE id_emp = @idEmp
+                SELECT vp.id_pedido,
+                       vp.nro_pedido,
+                       vp.status,
+                       COALESCE(vp.tipo, 'PRE'),
+                       (SELECT COUNT(*) FROM public.vnd_pedido_prod vpp WHERE vpp.id_pedido = vp.id_pedido AND vpp.id_emp = vp.id_emp) AS qtd_itens,
+                       (SELECT COUNT(*) FROM public.vnd_pedido_pgto vpg WHERE vpg.id_pedido = vp.id_pedido AND vpg.id_emp = vp.id_emp) AS qtd_pgtos,
+                       COALESCE((SELECT SUM(vpg.vr_pgto) FROM public.vnd_pedido_pgto vpg WHERE vpg.id_pedido = vp.id_pedido AND vpg.id_emp = vp.id_emp), 0) AS soma_pgtos
+                  FROM public.vnd_pedido vp
+                 WHERE vp.id_emp = @idEmp
                    AND (
-                        id_pedido = UPPER(@opUuid)
-                        OR codigo_integracao = @opUuid
-                        OR (@candidateId IS NOT NULL AND id_pedido = @candidateId)
+                        vp.id_pedido = UPPER(@opUuid)
+                        OR vp.codigo_integracao = @opUuid
+                        OR (@candidateId IS NOT NULL AND vp.id_pedido = @candidateId)
                        )
-                 ORDER BY dt_venda DESC, hr_venda DESC
+                 ORDER BY vp.dt_venda DESC, vp.hr_venda DESC
                  LIMIT 1;
                 """;
 
@@ -1764,9 +1781,22 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 var idPedido = r.GetString(0);
                 var nro = r.IsDBNull(1) ? null : r.GetString(1);
                 var st = r.IsDBNull(2) ? null : r.GetString(2);
+                var tipo = r.IsDBNull(3) ? "PRE" : r.GetString(3);
+                var qtdItens = Convert.ToInt32(r.GetInt64(4));
+                var qtdPgtos = Convert.ToInt32(r.GetInt64(5));
+                var somaPgtos = r.GetDecimal(6);
+                var pendenciaFin = !string.Equals(tipo, "ORC", StringComparison.OrdinalIgnoreCase) && qtdPgtos == 0;
                 await r.CloseAsync();
                 await tx.CommitAsync(ct);
-                return new ErpOrderConfirmation(true, idPedido, nro, st);
+                return new ErpOrderConfirmation(
+                    ConfirmedInErp: !pendenciaFin && qtdItens > 0,
+                    ErpPedidoId: idPedido,
+                    NroPedido: nro,
+                    ErpStatus: st,
+                    ItensCount: qtdItens,
+                    PagamentosCount: qtdPgtos,
+                    PagamentosTotal: somaPgtos,
+                    PendenciaFinanceira: pendenciaFin);
             }
 
             await r.CloseAsync();

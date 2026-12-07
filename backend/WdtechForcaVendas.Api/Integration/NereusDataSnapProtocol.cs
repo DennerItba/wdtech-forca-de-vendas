@@ -157,7 +157,11 @@ public sealed record ErpOrderConfirmation(
     bool ConfirmedInErp,
     string? ErpPedidoId,
     string? NroPedido,
-    string? ErpStatus);
+    string? ErpStatus,
+    int ItensCount = 0,
+    int PagamentosCount = 0,
+    decimal PagamentosTotal = 0m,
+    bool PendenciaFinanceira = false);
 
 public interface IErpOrderConfirmationLookup
 {
@@ -187,7 +191,8 @@ public static class DataSnapProtocolMapper
         long? idPdvSelecionado = null,
         long idTipoEstoque = 1,
         long? idAgendaPgto = null,
-        IReadOnlyDictionary<long, long>? prodDptoMap = null)
+        IReadOnlyDictionary<long, long>? prodDptoMap = null,
+        IReadOnlyDictionary<long, long>? pgtoAgendaMap = null)
     {
         var canonical = NereusOrderMapper.MapFromLocalOrder(order);
         var idPedidoUpper = order.OperationUuid.Trim().ToUpperInvariant();
@@ -291,11 +296,19 @@ public static class DataSnapProtocolMapper
             ExtraFields = BuildProdExtraFields(hrAtual, prodDptoMap != null && prodDptoMap.TryGetValue(i.IdProd, out var dpto) ? dpto : 1L)
         }).ToList();
 
-        var pgtos = canonical.Pagamentos.Select((p, idx) =>
+        var normalizedPgtos = OrderPaymentValidator.NormalizePayments(
+            order.Pagamentos, order.IdPgto, order.PgtoDescricao, order.Parcelas, canonical.VrTotal);
+        var totalPagamentos = OrderPaymentValidator.RoundMoney(normalizedPgtos.Sum(p => p.Valor));
+        var vrTroco = Math.Max(0m, OrderPaymentValidator.RoundMoney(totalPagamentos - canonical.VrTotal));
+
+        var pgtos = normalizedPgtos.Select((p, idx) =>
         {
-            var vrPgtoBr = FormatPtBrDecimal(Math.Round(p.VrPgto, 2));
+            var vrPgtoBr = FormatPtBrDecimal(OrderPaymentValidator.RoundMoney(p.Valor));
+            long? effectiveAgenda = pgtoAgendaMap != null && pgtoAgendaMap.TryGetValue(p.IdPgto, out var ag)
+                ? ag
+                : idAgendaPgto;
             return new DataSnapVndPedidoPgtoItem(
-                IdPedidoPgto: CreateDeterministicUpperUuid($"{idPedidoUpper}:PGTO:{idx}"),
+                IdPedidoPgto: CreateDeterministicUpperUuid($"{idPedidoUpper}:PGTO:{idx}:{p.IdPgto}"),
                 Sequencia: idx,
                 IdPedido: idPedidoUpper,
                 IdEmp: canonical.IdEmp,
@@ -304,7 +317,7 @@ public static class DataSnapProtocolMapper
                 IdPdvPgto: null,
                 IdCliPadrao: canonical.IdCli,
                 IdPgto: p.IdPgto,
-                Parcelas: p.Parcelas,
+                Parcelas: Math.Max(1, p.Parcelas),
                 VrCobrado: vrPgtoBr,
                 VrPgto: vrPgtoBr,
                 VrPgtoD: "0,00",
@@ -317,7 +330,7 @@ public static class DataSnapProtocolMapper
                 VndPedidoPgtoTef: nullPgtoChild,
                 VndPedidoPgtoPix: nullPgtoChild)
             {
-                ExtraFields = BuildPgtoExtraFields(idAgendaPgto)
+                ExtraFields = BuildPgtoExtraFields(effectiveAgenda)
             };
         }).ToList();
 
@@ -334,7 +347,7 @@ public static class DataSnapProtocolMapper
             AdcNome: order.ClienteNome,
             IdOpe: effectiveVen,
             IdVen: effectiveVen,
-            IdPgto: canonical.Pagamentos.FirstOrDefault()?.IdPgto,
+            IdPgto: normalizedPgtos.FirstOrDefault()?.IdPgto ?? canonical.Pagamentos.FirstOrDefault()?.IdPgto,
             Tipo: isOrcamento ? "ORC" : "PRE",
             TipoVenda: "L",
             Situacao: "PRONTO",
@@ -348,7 +361,7 @@ public static class DataSnapProtocolMapper
             PerDesconto: Math.Round(canonical.PerDesconto, 4),
             VrAcrescimo: 0m,
             PerAcrescimo: 0m,
-            VrTroco: 0m,
+            VrTroco: vrTroco,
             VrTaxaServico: 0m,
             VrBrinde: 0m,
             VrEntrega: 0m,

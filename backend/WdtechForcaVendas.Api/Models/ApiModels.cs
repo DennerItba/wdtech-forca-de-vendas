@@ -220,6 +220,13 @@ public sealed record OrderItemInputDto(
     decimal DescontoMaximoPermitidoPct,
     bool UsaAtacado);
 
+public sealed record OrderPaymentInputDto(
+    long IdPgto,
+    string? Descricao,
+    decimal Valor,
+    int Parcelas = 1,
+    string? PrimeiroVencimento = null);
+
 public sealed record CreateLocalOrderRequest(
     string OperationUuid,
     long IdCli,
@@ -232,7 +239,8 @@ public sealed record CreateLocalOrderRequest(
     bool SalvarComoRascunho,
     string? GerenteAprovador,
     string? MotivoLiberacaoDesconto,
-    IReadOnlyList<OrderItemInputDto> Itens);
+    IReadOnlyList<OrderItemInputDto> Itens,
+    IReadOnlyList<OrderPaymentInputDto>? Pagamentos = null);
 
 public sealed record OrderValidationIssueDto(
     string Severity, // ERROR | WARNING
@@ -271,7 +279,8 @@ public sealed record LocalOrderDto(
     bool ErpIntegrado,
     DateTime CreatedAtUtc,
     DateTime UpdatedAtUtc,
-    DateTime? SyncedAtUtc);
+    DateTime? SyncedAtUtc,
+    IReadOnlyList<OrderPaymentInputDto>? Pagamentos = null);
 
 public sealed record SyncErrorLogDto(
     long Id,

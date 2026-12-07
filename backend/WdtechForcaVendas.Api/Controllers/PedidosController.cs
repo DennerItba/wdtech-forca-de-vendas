@@ -101,6 +101,13 @@ public sealed class PedidosController(
 
         // Verificação prévia de duplicidade no ANSG antes de transmitir
         var existingInErp = await ansgRepo.ConfirmOrderExistsAsync(order.IdEmp, order.OperationUuid, null, ct);
+        if (existingInErp.PendenciaFinanceira && !string.IsNullOrWhiteSpace(existingInErp.ErpPedidoId))
+        {
+            var pendMsg = "Pedido localizado no Nereus sem pagamento registrado (pendência financeira). Retransmissão bloqueada para evitar duplicidade.";
+            localDb.UpdateOrderIntegrationState(order.OperationUuid, "resultado_desconhecido", existingInErp.ErpPedidoId, pendMsg, erpIntegrado: false, revalidation: order.UltimaRevalidacao);
+            var pendOrder = localDb.GetLocalOrder(order.OperationUuid, idEmp, isPriv, idVen)!;
+            return Conflict(new { order = pendOrder, integrated = false, code = "ERP_FINANCIAL_PENDING", message = pendMsg });
+        }
         if (existingInErp.ConfirmedInErp && !string.IsNullOrWhiteSpace(existingInErp.ErpPedidoId))
         {
             var nro = !string.IsNullOrWhiteSpace(existingInErp.NroPedido) ? existingInErp.NroPedido : existingInErp.ErpPedidoId;
@@ -139,7 +146,8 @@ public sealed class PedidosController(
             SalvarComoRascunho: false,
             GerenteAprovador: null,
             MotivoLiberacaoDesconto: null,
-            Itens: order.Itens);
+            Itens: order.Itens,
+            Pagamentos: order.Pagamentos);
 
         var reval = await ansgRepo.RevalidateOrderAsync(
             idEmp,

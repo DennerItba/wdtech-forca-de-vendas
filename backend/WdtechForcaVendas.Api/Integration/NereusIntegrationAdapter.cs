@@ -59,9 +59,22 @@ public sealed class NereusIntegrationAdapter(
             Password = options.NereusDataSnapPassword,
             AuthToken = options.NereusAuthToken
         };
-        long? idAgendaPgto = order.IdPgto.HasValue && order.IdPgto.Value > 0
-            ? await confirmationLookup.GetPgtoAgendaIdAsync(erpCfg?.EstacaoId, order.IdPgto.Value, ct)
-              ?? await FetchPgtoAgendaFromDataSnapAsync(dsCfgPre, erpCfg?.EstacaoId, order.IdPgto.Value, ct)
+        var normalizedPgtos = OrderPaymentValidator.NormalizePayments(
+            order.Pagamentos, order.IdPgto, order.PgtoDescricao, order.Parcelas, order.VrTotal);
+        var pgtoAgendaMap = new Dictionary<long, long>();
+        foreach (var pg in normalizedPgtos)
+        {
+            if (pg.IdPgto > 0 && !pgtoAgendaMap.ContainsKey(pg.IdPgto))
+            {
+                var ag = await confirmationLookup.GetPgtoAgendaIdAsync(erpCfg?.EstacaoId, pg.IdPgto, ct)
+                    ?? await FetchPgtoAgendaFromDataSnapAsync(dsCfgPre, erpCfg?.EstacaoId, pg.IdPgto, ct);
+                if (ag.HasValue && ag.Value > 0)
+                    pgtoAgendaMap[pg.IdPgto] = ag.Value;
+            }
+        }
+        long? idAgendaPgto = normalizedPgtos.FirstOrDefault() is { IdPgto: > 0 } firstPg
+            && pgtoAgendaMap.TryGetValue(firstPg.IdPgto, out var firstAg)
+            ? firstAg
             : null;
         var prodDptoMap = new Dictionary<long, long>();
         foreach (var item in order.Itens)
@@ -78,7 +91,8 @@ public sealed class NereusIntegrationAdapter(
             idPdvOrigem: erpCfg?.EstacaoId,
             idPdvSelecionado: erpCfg?.PdvSelecionadoId,
             idAgendaPgto: idAgendaPgto,
-            prodDptoMap: prodDptoMap);
+            prodDptoMap: prodDptoMap,
+            pgtoAgendaMap: pgtoAgendaMap);
         var payloadJson = JsonSerializer.Serialize(dataSnapInvoke, JsonOpts);
         var sw = Stopwatch.StartNew();
 

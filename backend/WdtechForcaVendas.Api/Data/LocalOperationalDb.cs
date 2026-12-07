@@ -173,7 +173,8 @@ public sealed class LocalOperationalDb
             "ALTER TABLE discount_approvals ADD COLUMN consumed_at_utc TEXT NULL;",
             "ALTER TABLE local_orders ADD COLUMN sync_in_flight_at_utc TEXT NULL;",
             "ALTER TABLE erp_config ADD COLUMN estacao_id INTEGER NULL;",
-            "ALTER TABLE erp_config ADD COLUMN pdv_selecionado_id INTEGER NULL;"
+            "ALTER TABLE erp_config ADD COLUMN pdv_selecionado_id INTEGER NULL;",
+            "ALTER TABLE local_orders ADD COLUMN payments_json TEXT NULL;"
         })
         {
             try
@@ -586,10 +587,19 @@ public sealed class LocalOperationalDb
                 : (revalidation.IsValid ? "pendente" : "rejeitado");
 
             var itemsJson = JsonSerializer.Serialize(req.Itens, JsonOpts);
+            var normalizedPgtos = WdtechForcaVendas.Api.Integration.OrderPaymentValidator.NormalizePayments(
+                req.Pagamentos, req.IdPgto, req.PgtoDescricao, req.Parcelas, vrTotal);
+            var paymentsJson = normalizedPgtos.Count > 0 ? JsonSerializer.Serialize(normalizedPgtos, JsonOpts) : null;
+            var primaryPgto = normalizedPgtos.FirstOrDefault();
+            var effectiveIdPgto = primaryPgto?.IdPgto ?? req.IdPgto;
+            var effectivePgtoDesc = normalizedPgtos.Count > 1
+                ? string.Join(" + ", normalizedPgtos.Select(p => p.Descricao ?? $"#{p.IdPgto}"))
+                : (primaryPgto?.Descricao ?? req.PgtoDescricao);
+            var effectiveParcelas = Math.Max(1, primaryPgto?.Parcelas ?? req.Parcelas);
             var revalJson = JsonSerializer.Serialize(revalidation, JsonOpts);
             var errSummary = string.Join(" ", revalidation.Issues.Where(i => i.Severity == "ERROR").Select(i => i.Message));
             var erpMsg = status == "pendente"
-                ? "Pedido validado conforme regras do Nereus e enfileirado para sincronização."
+                ? "Pedido validado e pronto para envio ao Nereus."
                 : status == "rejeitado"
                     ? (string.IsNullOrWhiteSpace(errSummary) ? "Pedido pendente de ajuste comercial." : errSummary)
                     : "Rascunho salvo localmente.";
@@ -601,13 +611,13 @@ public sealed class LocalOperationalDb
                     id_pgto, pgto_descricao, parcelas, observacoes,
                     subtotal, vr_desconto, per_desconto, vr_total,
                     items_json, revalidation_json, erp_pedido_id, erp_mensagem, erp_integrado,
-                    created_at_utc, updated_at_utc, synced_at_utc
+                    created_at_utc, updated_at_utc, synced_at_utc, payments_json
                 ) VALUES (
                     $uuid, $emp, $ven, $cli, $clinome, $tipo, $status,
                     $pgto, $pgtodesc, $parc, $obs,
                     $sub, $desc, $pdesc, $tot,
                     $items, $reval, NULL, $msg, 0,
-                    $now, $now, NULL
+                    $now, $now, NULL, $pgtosJson
                 )
                 ON CONFLICT(operation_uuid) DO UPDATE SET
                     id_cli = excluded.id_cli,
@@ -625,7 +635,8 @@ public sealed class LocalOperationalDb
                     items_json = excluded.items_json,
                     revalidation_json = excluded.revalidation_json,
                     erp_mensagem = excluded.erp_mensagem,
-                    updated_at_utc = excluded.updated_at_utc;
+                    updated_at_utc = excluded.updated_at_utc,
+                    payments_json = excluded.payments_json;
                 """;
             cmd.Parameters.AddWithValue("$uuid", req.OperationUuid.Trim());
             cmd.Parameters.AddWithValue("$emp", idEmp);
@@ -634,9 +645,9 @@ public sealed class LocalOperationalDb
             cmd.Parameters.AddWithValue("$clinome", req.ClienteNome);
             cmd.Parameters.AddWithValue("$tipo", string.IsNullOrWhiteSpace(req.Tipo) ? "PEDIDO" : req.Tipo.ToUpperInvariant());
             cmd.Parameters.AddWithValue("$status", status);
-            cmd.Parameters.AddWithValue("$pgto", (object?)req.IdPgto ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$pgtodesc", (object?)req.PgtoDescricao ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$parc", Math.Max(1, req.Parcelas));
+            cmd.Parameters.AddWithValue("$pgto", (object?)effectiveIdPgto ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$pgtodesc", (object?)effectivePgtoDesc ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$parc", effectiveParcelas);
             cmd.Parameters.AddWithValue("$obs", (object?)req.Observacoes ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$sub", (double)subtotal);
             cmd.Parameters.AddWithValue("$desc", (double)vrDesconto);
@@ -646,6 +657,7 @@ public sealed class LocalOperationalDb
             cmd.Parameters.AddWithValue("$reval", revalJson);
             cmd.Parameters.AddWithValue("$msg", erpMsg);
             cmd.Parameters.AddWithValue("$now", now.ToString("O"));
+            cmd.Parameters.AddWithValue("$pgtosJson", (object?)paymentsJson ?? DBNull.Value);
             cmd.ExecuteNonQuery();
 
             using var commit = conn.CreateCommand();
@@ -1114,6 +1126,12 @@ public sealed class LocalOperationalDb
         if (!r.IsDBNull(16))
             reval = JsonSerializer.Deserialize<OrderRevalidationResultDto>(r.GetString(16), JsonOpts);
 
+        IReadOnlyList<OrderPaymentInputDto>? payments = null;
+        var payOrd = -1;
+        try { payOrd = r.GetOrdinal("payments_json"); } catch { }
+        if (payOrd >= 0 && !r.IsDBNull(payOrd))
+            payments = JsonSerializer.Deserialize<List<OrderPaymentInputDto>>(r.GetString(payOrd), JsonOpts);
+
         return new LocalOrderDto(
             OperationUuid: r.GetString(0),
             IdEmp: r.GetInt64(1),
@@ -1137,6 +1155,7 @@ public sealed class LocalOperationalDb
             ErpIntegrado: r.GetInt32(19) == 1,
             CreatedAtUtc: DateTime.Parse(r.GetString(20)).ToUniversalTime(),
             UpdatedAtUtc: DateTime.Parse(r.GetString(21)).ToUniversalTime(),
-            SyncedAtUtc: r.IsDBNull(22) ? null : DateTime.Parse(r.GetString(22)).ToUniversalTime());
+            SyncedAtUtc: r.IsDBNull(22) ? null : DateTime.Parse(r.GetString(22)).ToUniversalTime(),
+            Pagamentos: payments);
     }
 }

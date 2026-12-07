@@ -427,4 +427,184 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
         var resultZero = await repo.GetFormasPagamentoAsync(CancellationToken.None, idPdv: 0);
         Assert.Empty(resultZero);
     }
+
+    private static List<FormaPagamentoDto> BuildAuthorizedPdvPayments() =>
+    [
+        new FormaPagamentoDto(1, "DINHEIRO", "AVISTA", 1, 1, 0, 0, 0m, 0m, 0m, 0m, 0m),
+        new FormaPagamentoDto(12, "CARTAO", "POS", 6, 1, 30, 30, 0m, 0m, 0m, 0m, 30m),
+        new FormaPagamentoDto(14, "CONVENIO", "RECEBER", 3, 1, 30, 30, 0m, 0m, 0m, 0m, 50m),
+        new FormaPagamentoDto(19, "PIX", "PIX", 1, 1, 0, 0, 0m, 0m, 0m, 0m, 0m)
+    ];
+
+    [Fact]
+    public void PaymentValidator_BlocksSale_WhenNoPaymentProvided()
+    {
+        var res = OrderPaymentValidator.Validate(
+            "PEDIDO", isDraft: false, 100.00m,
+            configuredEstacaoId: 3,
+            Array.Empty<OrderPaymentInputDto>(),
+            BuildAuthorizedPdvPayments());
+
+        Assert.False(res.IsValid);
+        Assert.Contains(res.Issues, i => i.Code == "PAYMENT_REQUIRED");
+        Assert.Equal(100.00m, res.SaldoRestante);
+    }
+
+    [Fact]
+    public void PaymentValidator_AllowsOrcamentoAndDraft_WithoutPayment()
+    {
+        var orc = OrderPaymentValidator.Validate(
+            "ORCAMENTO", isDraft: false, 100.00m,
+            configuredEstacaoId: 3,
+            Array.Empty<OrderPaymentInputDto>(),
+            BuildAuthorizedPdvPayments());
+        Assert.True(orc.IsValid);
+
+        var draft = OrderPaymentValidator.Validate(
+            "PEDIDO", isDraft: true, 100.00m,
+            configuredEstacaoId: 3,
+            Array.Empty<OrderPaymentInputDto>(),
+            BuildAuthorizedPdvPayments());
+        Assert.True(draft.IsValid);
+    }
+
+    [Fact]
+    public void PaymentValidator_BlocksPartialPayment_AndComputesRemainingBalance()
+    {
+        var res = OrderPaymentValidator.Validate(
+            "PEDIDO", isDraft: false, 104.70m,
+            configuredEstacaoId: 3,
+            [new OrderPaymentInputDto(12, "CARTAO", 50.00m, 1)],
+            BuildAuthorizedPdvPayments());
+
+        Assert.False(res.IsValid);
+        Assert.Contains(res.Issues, i => i.Code == "PAYMENT_UNDERPAID");
+        Assert.Equal(54.70m, res.SaldoRestante);
+        Assert.Equal(0m, res.Troco);
+    }
+
+    [Fact]
+    public void PaymentValidator_AcceptsFullAndMultiplePayments_AndEmitsAllInProcPedido()
+    {
+        var payments = new List<OrderPaymentInputDto>
+        {
+            new(19, "PIX", 40.00m, 1),
+            new(12, "CARTAO", 64.70m, 2)
+        };
+
+        var res = OrderPaymentValidator.Validate(
+            "PEDIDO", isDraft: false, 104.70m,
+            configuredEstacaoId: 3,
+            payments,
+            BuildAuthorizedPdvPayments());
+
+        Assert.True(res.IsValid);
+        Assert.Empty(res.Issues);
+        Assert.Equal(104.70m, res.TotalPagamentos);
+        Assert.Equal(0m, res.SaldoRestante);
+        Assert.Equal(0m, res.Troco);
+
+        var order = BuildSampleOrder() with
+        {
+            VrTotal = 104.70m,
+            IdPgto = 19,
+            PgtoDescricao = "PIX",
+            Parcelas = 1,
+            Pagamentos = payments
+        };
+
+        var doc = DataSnapProtocolMapper.BuildProcPedidoInvoke(
+            order,
+            idPdvOrigem: 3,
+            idPdvSelecionado: 3,
+            pgtoAgendaMap: new Dictionary<long, long> { [19] = 23, [12] = 24 });
+
+        Assert.Equal(2, doc.VndPedidoPgto.Count);
+        Assert.Equal(19, doc.VndPedidoPgto[0].IdPgto);
+        Assert.Equal(23L, doc.VndPedidoPgto[0].ExtraFields!["ID_AGENDA"]);
+        Assert.Equal("40,00", doc.VndPedidoPgto[0].VrPgto);
+        Assert.Equal(12, doc.VndPedidoPgto[1].IdPgto);
+        Assert.Equal(24L, doc.VndPedidoPgto[1].ExtraFields!["ID_AGENDA"]);
+        Assert.Equal("64,70", doc.VndPedidoPgto[1].VrPgto);
+        Assert.Equal(2, doc.VndPedidoPgto[1].Parcelas);
+        Assert.Equal(0m, doc.VrTroco);
+    }
+
+    [Fact]
+    public void PaymentValidator_BlocksUnauthorizedOrInvalidPayment_AndInvalidInstallments()
+    {
+        var unauth = OrderPaymentValidator.Validate(
+            "PEDIDO", isDraft: false, 100.00m,
+            configuredEstacaoId: 3,
+            [new OrderPaymentInputDto(999, "CHEQUE NÃO AUTORIZADO", 100.00m, 1)],
+            BuildAuthorizedPdvPayments());
+        Assert.False(unauth.IsValid);
+        Assert.Contains(unauth.Issues, i => i.Code == "PAYMENT_NOT_AUTHORIZED_FOR_PDV");
+
+        var badParc = OrderPaymentValidator.Validate(
+            "PEDIDO", isDraft: false, 100.00m,
+            configuredEstacaoId: 3,
+            [new OrderPaymentInputDto(19, "PIX", 100.00m, 3)],
+            BuildAuthorizedPdvPayments());
+        Assert.False(badParc.IsValid);
+        Assert.Contains(badParc.Issues, i => i.Code == "INVALID_INSTALLMENTS");
+
+        var minParc = OrderPaymentValidator.Validate(
+            "PEDIDO", isDraft: false, 50.00m,
+            configuredEstacaoId: 3,
+            [new OrderPaymentInputDto(12, "CARTAO", 50.00m, 3)],
+            BuildAuthorizedPdvPayments());
+        Assert.False(minParc.IsValid);
+        Assert.Contains(minParc.Issues, i => i.Code == "MIN_INSTALLMENT_VALUE");
+    }
+
+    [Fact]
+    public void PaymentValidator_AllowsCashChange_AndBlocksNonCashOverpayment()
+    {
+        var cashChange = OrderPaymentValidator.Validate(
+            "PEDIDO", isDraft: false, 85.00m,
+            configuredEstacaoId: 3,
+            [new OrderPaymentInputDto(1, "DINHEIRO", 100.00m, 1)],
+            BuildAuthorizedPdvPayments());
+
+        Assert.True(cashChange.IsValid);
+        Assert.Equal(15.00m, cashChange.Troco);
+        Assert.Equal(0m, cashChange.SaldoRestante);
+
+        var orderWithChange = BuildSampleOrder() with
+        {
+            VrTotal = 85.00m,
+            IdPgto = 1,
+            PgtoDescricao = "DINHEIRO",
+            Pagamentos = [new OrderPaymentInputDto(1, "DINHEIRO", 100.00m, 1)]
+        };
+        var doc = DataSnapProtocolMapper.BuildProcPedidoInvoke(
+            orderWithChange,
+            idPdvOrigem: 3,
+            idPdvSelecionado: 3,
+            pgtoAgendaMap: new Dictionary<long, long> { [1] = 23 });
+        Assert.Equal(15.00m, doc.VrTroco);
+
+        var cardOverpay = OrderPaymentValidator.Validate(
+            "PEDIDO", isDraft: false, 85.00m,
+            configuredEstacaoId: 3,
+            [new OrderPaymentInputDto(12, "CARTAO", 100.00m, 1)],
+            BuildAuthorizedPdvPayments());
+
+        Assert.False(cardOverpay.IsValid);
+        Assert.Contains(cardOverpay.Issues, i => i.Code == "PAYMENT_OVERPAID_NO_CHANGE");
+    }
+
+    [Fact]
+    public void PaymentValidator_BlocksWhenStationMissing()
+    {
+        var res = OrderPaymentValidator.Validate(
+            "PEDIDO", isDraft: false, 50.00m,
+            configuredEstacaoId: null,
+            [new OrderPaymentInputDto(1, "DINHEIRO", 50.00m, 1)],
+            BuildAuthorizedPdvPayments());
+
+        Assert.False(res.IsValid);
+        Assert.Contains(res.Issues, i => i.Code == "STATION_REQUIRED");
+    }
 }

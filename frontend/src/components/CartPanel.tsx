@@ -23,6 +23,7 @@ import { buildWhatsAppMessage, formatBRL } from '@/lib/utils';
 import type {
   CartState,
   FormaPagamento,
+  OrderPaymentInput,
   OrderRevalidationResult,
   UserProfile,
 } from '@/types/api';
@@ -56,17 +57,104 @@ export function CartPanel({
   const [mgrReason, setMgrReason] = useState('');
   const [mgrError, setMgrError] = useState<string | null>(null);
   const [editingClientId, setEditingClientId] = useState<number | null>(null);
+  const [newPgtoId, setNewPgtoId] = useState<number | ''>('');
+  const [newPgtoValor, setNewPgtoValor] = useState<string>('');
+  const [newPgtoParcelas, setNewPgtoParcelas] = useState<number>(1);
 
-  const subtotal = cart.itens.reduce((acc, i) => acc + i.precoUnitario * i.quantidade, 0);
-  const descontoTotal = cart.itens.reduce(
-    (acc, i) => acc + i.precoUnitario * i.quantidade * (i.descontoPct / 100),
-    0
+  const subtotal = Number(
+    cart.itens.reduce((acc, i) => acc + i.precoUnitario * i.quantidade, 0).toFixed(2)
   );
-  const total = Math.max(0, subtotal - descontoTotal);
+  const descontoTotal = Number(
+    cart.itens
+      .reduce((acc, i) => acc + i.precoUnitario * i.quantidade * (i.descontoPct / 100), 0)
+      .toFixed(2)
+  );
+  const total = Math.max(0, Number((subtotal - descontoTotal).toFixed(2)));
   const hasExcessDiscount = cart.itens.some((i) => i.descontoPct > i.descontoMaximoPermitidoPct);
 
-  const selectedPgto = pagamentos.find((p) => p.idPgto === cart.idPgto);
-  const maxParcelas = selectedPgto ? Math.max(1, selectedPgto.parcelaQtdeMax) : 12;
+  const cartPagamentos: OrderPaymentInput[] = cart.pagamentos ?? [];
+  const totalPagamentos = Number(
+    cartPagamentos.reduce((acc, p) => acc + (Number(p.valor) || 0), 0).toFixed(2)
+  );
+  const saldoRestante = Math.max(0, Number((total - totalPagamentos).toFixed(2)));
+  const troco = Math.max(0, Number((totalPagamentos - total).toFixed(2)));
+
+  const isCashPayment = (idPgto: number) => {
+    const f = pagamentos.find((p) => p.idPgto === idPgto);
+    if (!f) return false;
+    const t = (f.tipo || '').toUpperCase();
+    return t === 'AVISTA' || t === 'DINHEIRO' || f.descricao.toUpperCase().includes('DINHEIRO');
+  };
+  const hasCashInPayments = cartPagamentos.some((p) => isCashPayment(p.idPgto));
+
+  const selectedNewForma = pagamentos.find((p) => p.idPgto === Number(newPgtoId));
+  const maxParcelasNew = selectedNewForma ? Math.max(1, selectedNewForma.parcelaQtdeMax) : 1;
+
+  // Validação obrigatória de fechamento para VENDA (PEDIDO); ORÇAMENTO separado
+  const paymentBlockingReason = (() => {
+    if (cart.tipo === 'ORCAMENTO') return null;
+    if (cartPagamentos.length === 0) {
+      return 'Selecione e adicione ao menos uma forma de pagamento autorizada para o PDV.';
+    }
+    for (const pg of cartPagamentos) {
+      const forma = pagamentos.find((f) => f.idPgto === pg.idPgto);
+      if (!forma) return `Forma de pagamento #${pg.idPgto} não autorizada para este PDV.`;
+      if (pg.valor <= 0) return `Informe um valor maior que zero para ${forma.descricao}.`;
+      const maxP = Math.max(1, forma.parcelaQtdeMax);
+      if (pg.parcelas < 1 || pg.parcelas > maxP) {
+        return `Parcelamento (${pg.parcelas}x) excede o limite de ${maxP}x para ${forma.descricao}.`;
+      }
+      if (forma.valorMinParcela > 0 && pg.parcelas > 1 && pg.valor / pg.parcelas < forma.valorMinParcela) {
+        return `Valor mínimo por parcela em ${forma.descricao} é ${formatBRL(forma.valorMinParcela)}.`;
+      }
+    }
+    if (saldoRestante > 0) {
+      return `Falta informar ${formatBRL(saldoRestante)} em pagamentos para fechar o pedido.`;
+    }
+    if (troco > 0 && !hasCashInPayments) {
+      return 'Total dos pagamentos excede o pedido. Troco é permitido somente para pagamento em dinheiro.';
+    }
+    return null;
+  })();
+
+  const handleAddPayment = () => {
+    if (!selectedNewForma) return;
+    const parsedValor = Number(newPgtoValor.replace(',', '.'));
+    const valor = Number.isFinite(parsedValor) && parsedValor > 0 ? Number(parsedValor.toFixed(2)) : saldoRestante;
+    if (valor <= 0) return;
+
+    const parcelas = Math.max(1, Math.min(maxParcelasNew, newPgtoParcelas || 1));
+    const nextList: OrderPaymentInput[] = [
+      ...cartPagamentos,
+      {
+        idPgto: selectedNewForma.idPgto,
+        descricao: selectedNewForma.descricao,
+        valor,
+        parcelas,
+      },
+    ];
+    onUpdateCart((prev) => ({
+      ...prev,
+      idPgto: nextList[0].idPgto,
+      pgtoDescricao: nextList.map((p) => p.descricao || `#${p.idPgto}`).join(' + '),
+      parcelas: nextList[0].parcelas,
+      pagamentos: nextList,
+    }));
+    setNewPgtoId('');
+    setNewPgtoValor('');
+    setNewPgtoParcelas(1);
+  };
+
+  const handleRemovePayment = (idx: number) => {
+    const nextList = cartPagamentos.filter((_, i) => i !== idx);
+    onUpdateCart((prev) => ({
+      ...prev,
+      idPgto: nextList[0]?.idPgto ?? null,
+      pgtoDescricao: nextList.map((p) => p.descricao || `#${p.idPgto}`).join(' + '),
+      parcelas: nextList[0]?.parcelas ?? 1,
+      pagamentos: nextList,
+    }));
+  };
 
   const handleRevalidate = async () => {
     if (!cart.cliente || cart.itens.length === 0) return;
@@ -85,6 +173,7 @@ export function CartPanel({
         gerenteAprovador: cart.gerenteAprovador,
         motivoLiberacaoDesconto: cart.motivoLiberacaoDesconto,
         itens: cart.itens,
+        pagamentos: cartPagamentos,
       });
       setRevalidation(res);
     } catch {
@@ -365,50 +454,96 @@ export function CartPanel({
         )}
       </div>
 
-      {/* Condições comerciais e resumo */}
+      {/* Condições comerciais e fechamento multipagamento */}
       <div className="space-y-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 p-3">
-        <div className="grid grid-cols-3 gap-2">
-          <div className="col-span-2">
-            <label className="mb-1 block text-[11px] font-medium text-[var(--text-muted)]">
-              Condição de Pagamento
+        <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 p-2.5">
+          <div className="flex items-center justify-between">
+            <label className="text-[11px] font-bold text-[var(--text-primary)]">
+              Formas de Pagamento {cart.tipo === 'PEDIDO' ? '(Obrigatório)' : '(Opcional p/ Orçamento)'}
             </label>
+            <span className="text-[10px] text-[var(--text-muted)]">
+              {pagamentos.length} autorizada(s) no PDV
+            </span>
+          </div>
+
+          {/* Lista de pagamentos já adicionados */}
+          {cartPagamentos.length > 0 && (
+            <div className="space-y-1">
+              {cartPagamentos.map((pg, idx) => (
+                <div
+                  key={`${pg.idPgto}-${idx}`}
+                  className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-2.5 py-1.5 text-xs"
+                >
+                  <div>
+                    <span className="font-semibold">{pg.descricao || `#${pg.idPgto}`}</span>
+                    <span className="ml-1.5 text-[11px] text-[var(--text-muted)]">({pg.parcelas}x)</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-emerald-400">{formatBRL(pg.valor)}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemovePayment(idx)}
+                      className="text-rose-400 hover:text-rose-300 cursor-pointer"
+                      title="Remover pagamento"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Adicionar pagamento */}
+          <div className="grid grid-cols-12 gap-1.5">
             <select
-              value={cart.idPgto ?? ''}
+              value={newPgtoId}
               onChange={(e) => {
-                const id = Number(e.target.value) || null;
-                const found = pagamentos.find((p) => p.idPgto === id);
-                onUpdateCart((prev) => ({
-                  ...prev,
-                  idPgto: id,
-                  pgtoDescricao: found?.descricao || '',
-                  parcelas: found ? Math.max(1, found.parcelaQtdeDefault) : 1,
-                }));
+                const id = Number(e.target.value) || '';
+                setNewPgtoId(id);
+                const found = pagamentos.find((p) => p.idPgto === Number(id));
+                setNewPgtoParcelas(found ? Math.max(1, found.parcelaQtdeDefault) : 1);
+                if (saldoRestante > 0) setNewPgtoValor(saldoRestante.toFixed(2));
               }}
-              className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
+              className="col-span-5 h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
             >
-              <option value="">Selecione...</option>
+              <option value="">Selecione a forma...</option>
               {pagamentos.map((p) => (
                 <option key={p.idPgto} value={p.idPgto}>
                   {p.descricao}
                 </option>
               ))}
             </select>
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] font-medium text-[var(--text-muted)]">Parcelas</label>
+            <input
+              type="number"
+              step="0.01"
+              min="0.01"
+              placeholder={saldoRestante > 0 ? saldoRestante.toFixed(2) : '0,00'}
+              value={newPgtoValor}
+              onChange={(e) => setNewPgtoValor(e.target.value)}
+              className="col-span-3 h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-right text-xs font-semibold"
+            />
             <input
               type="number"
               min={1}
-              max={maxParcelas}
-              value={cart.parcelas}
+              max={maxParcelasNew}
+              value={newPgtoParcelas}
               onChange={(e) =>
-                onUpdateCart((prev) => ({
-                  ...prev,
-                  parcelas: Math.max(1, Math.min(maxParcelas, Number(e.target.value) || 1)),
-                }))
+                setNewPgtoParcelas(Math.max(1, Math.min(maxParcelasNew, Number(e.target.value) || 1)))
               }
-              className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs font-semibold"
+              title="Parcelas"
+              className="col-span-2 h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-center text-xs font-semibold"
             />
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={!selectedNewForma || total <= 0}
+              onClick={handleAddPayment}
+              className="col-span-2 h-8 px-1"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </Button>
           </div>
         </div>
 
@@ -479,10 +614,37 @@ export function CartPanel({
             </div>
           )}
           <div className="flex justify-between border-t border-[var(--border-subtle)] pt-1.5 text-base font-extrabold">
-            <span>Total</span>
+            <span>Total do Pedido</span>
             <span className="text-sky-400">{formatBRL(total)}</span>
           </div>
+          {cart.tipo === 'PEDIDO' && (
+            <div className="space-y-0.5 pt-1 text-[11px]">
+              <div className="flex justify-between text-[var(--text-muted)]">
+                <span>Total dos Pagamentos</span>
+                <span className="font-semibold text-emerald-400">{formatBRL(totalPagamentos)}</span>
+              </div>
+              {saldoRestante > 0 && (
+                <div className="flex justify-between text-amber-400 font-semibold">
+                  <span>Saldo Restante</span>
+                  <span>{formatBRL(saldoRestante)}</span>
+                </div>
+              )}
+              {troco > 0 && (
+                <div className="flex justify-between text-sky-300 font-semibold">
+                  <span>Troco</span>
+                  <span>{formatBRL(troco)}</span>
+                </div>
+              )}
+            </div>
+          )}
         </div>
+
+        {paymentBlockingReason && cart.itens.length > 0 && (
+          <div className="flex items-start gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-300">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{paymentBlockingReason}</span>
+          </div>
+        )}
 
         <div className="grid grid-cols-3 gap-2">
           <Button
@@ -525,7 +687,13 @@ export function CartPanel({
           </Button>
           <Button
             onClick={() => onSubmitOrder(false)}
-            disabled={submitting || !cart.cliente || cart.itens.length === 0}
+            disabled={
+              submitting ||
+              !cart.cliente ||
+              cart.itens.length === 0 ||
+              Boolean(paymentBlockingReason) ||
+              (hasExcessDiscount && !cart.gerenteAprovador)
+            }
           >
             {cart.tipo === 'ORCAMENTO' ? <FileText className="h-4 w-4" /> : <Send className="h-4 w-4" />}
             {submitting

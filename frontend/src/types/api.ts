@@ -209,6 +209,14 @@ export interface CartItem {
   estoqueDisponivel?: number;
 }
 
+export interface OrderPaymentInput {
+  idPgto: number;
+  descricao?: string | null;
+  valor: number;
+  parcelas: number;
+  primeiroVencimento?: string | null;
+}
+
 export interface CartState {
   operationUuid: string;
   cliente: Cliente | null;
@@ -220,6 +228,7 @@ export interface CartState {
   gerenteAprovador?: string;
   motivoLiberacaoDesconto?: string;
   itens: CartItem[];
+  pagamentos?: OrderPaymentInput[];
 }
 
 export interface OrderValidationIssue {
@@ -270,6 +279,7 @@ export interface LocalOrder {
   updatedAtUtc: string;
   syncedAtUtc?: string | null;
   offlineOnly?: boolean;
+  pagamentos?: OrderPaymentInput[] | null;
 }
 
 export interface SyncErrorLog {
