@@ -1407,7 +1407,8 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         CreateLocalOrderRequest req,
         CancellationToken ct,
         long? idVenStrictScope = null,
-        DiscountApprovalRecord? verifiedApproval = null)
+        DiscountApprovalRecord? verifiedApproval = null,
+        long? idVenOrder = null)
     {
         var issues = new List<OrderValidationIssueDto>();
         var requiresManager = false;
@@ -1425,6 +1426,40 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             var (conn, tx) = await OpenReadOnlyAsync(ct);
             await using var _c = conn;
             await using var _t = tx;
+
+            // Validação obrigatória do vínculo real do vendedor no Nereus (sem fallback para 3771/BALCAO)
+            if (!req.SalvarComoRascunho && idVenOrder.HasValue)
+            {
+                if (idVenOrder.Value <= 0)
+                {
+                    issues.Add(new OrderValidationIssueDto("ERROR", "SELLER_LINK_REQUIRED",
+                        "Usuário autenticado sem vendedor vinculado no Nereus. Vincule um vendedor válido em Usuários antes de finalizar a venda."));
+                }
+                else
+                {
+                    const string sellerSql = """
+                        SELECT 1
+                          FROM public.fn_pes p
+                         WHERE p.id_pes = @idVen
+                           AND (
+                                COALESCE(UPPER(p.vendedor), 'NAO') = 'SIM'
+                                OR EXISTS (
+                                    SELECT 1 FROM public.fn_pes_tipo pt
+                                     WHERE pt.id_pes = p.id_pes AND pt.tipo = 'VEN'
+                                )
+                           )
+                         LIMIT 1;
+                        """;
+                    await using var sellerCmd = new NpgsqlCommand(sellerSql, conn, tx);
+                    sellerCmd.Parameters.AddWithValue("@idVen", idVenOrder.Value);
+                    var sellerExists = await sellerCmd.ExecuteScalarAsync(ct);
+                    if (sellerExists is null or DBNull)
+                    {
+                        issues.Add(new OrderValidationIssueDto("ERROR", "SELLER_LINK_REQUIRED",
+                            $"O vendedor vinculado ao usuário (#{idVenOrder.Value}) não possui cadastro ativo de vendedor no Nereus. Regularize o vínculo em Usuários antes de finalizar a venda."));
+                    }
+                }
+            }
 
             const string cliSql = """
                 SELECT p.id_pes, f.id_motivo_bloqueio_cli, COALESCE(f.vr_credito_conv, 0),
@@ -1786,6 +1821,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 var qtdPgtos = Convert.ToInt32(r.GetInt64(5));
                 var somaPgtos = r.GetDecimal(6);
                 var pendenciaFin = !string.Equals(tipo, "ORC", StringComparison.OrdinalIgnoreCase) && qtdPgtos == 0;
+                var semNumeracao = !DataSnapProtocolMapper.IsValidCommercialNumber(nro);
                 await r.CloseAsync();
                 await tx.CommitAsync(ct);
                 return new ErpOrderConfirmation(
@@ -1796,7 +1832,8 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     ItensCount: qtdItens,
                     PagamentosCount: qtdPgtos,
                     PagamentosTotal: somaPgtos,
-                    PendenciaFinanceira: pendenciaFin);
+                    PendenciaFinanceira: pendenciaFin,
+                    SemNumeracao: semNumeracao);
             }
 
             await r.CloseAsync();

@@ -207,13 +207,25 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
         var capturedAuth = string.Empty;
         var secondRequestPragma = string.Empty;
 
+        var seq = 100;
         var handler = new StubHttpHandler((req, call) =>
         {
-            Assert.Contains("/datasnap/rest/TDynamicServerModuleSession/%22CallMethodOnServerJSON%22/PRV_TB_PDV/ProcPedido/", req.RequestUri!.AbsoluteUri);
             capturedAuth = req.Headers.Authorization?.ToString() ?? string.Empty;
-            if (call == 2 && req.Headers.TryGetValues("Pragma", out var pragmas))
+            if (call >= 2 && req.Headers.TryGetValues("Pragma", out var pragmas))
                 secondRequestPragma = string.Join(";", pragmas);
 
+            if (req.RequestUri!.AbsoluteUri.Contains("/PRV_TB_PDV/GenNroPedido/"))
+            {
+                var nextSeq = Interlocked.Increment(ref seq);
+                var seqResp = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent($$"""{"result":[{"Result":"{{nextSeq}}"}]}""", Encoding.UTF8, "application/json")
+                };
+                seqResp.Headers.TryAddWithoutValidation("Pragma", "dssession=SESSION_ABC_123,dssessionexpires=1200000");
+                return Task.FromResult(seqResp);
+            }
+
+            Assert.Contains("/datasnap/rest/TDynamicServerModuleSession/%22CallMethodOnServerJSON%22/PRV_TB_PDV/ProcPedido/", req.RequestUri!.AbsoluteUri);
             var resp = new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("""{"result":[{"ID_PEDIDO":"DAV-2026-001","MENSAGEM":"OK"}]}""", Encoding.UTF8, "application/json")
@@ -250,10 +262,18 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task DataSnapAdapter_RefusesConfirmation_WhenHttp200ButErpLookupDoesNotFindOrder()
     {
-        var handler = new StubHttpHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        var handler = new StubHttpHandler((req, _) =>
         {
-            Content = new StringContent("""{"result":[{"ID_PEDIDO":"CANDIDATO-999"}]}""", Encoding.UTF8, "application/json")
-        }));
+            if (req.RequestUri!.AbsoluteUri.Contains("/PRV_TB_PDV/GenNroPedido/"))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"result":[{"Result":"501"}]}""", Encoding.UTF8, "application/json")
+                });
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"result":[{"ID_PEDIDO":"CANDIDATO-999"}]}""", Encoding.UTF8, "application/json")
+            });
+        });
 
         // ERP não confirma existência do pedido mesmo após HTTP 200!
         var lookup = new StubConfirmationLookup(new ErpOrderConfirmation(false, null, null, null));
@@ -275,10 +295,18 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task DataSnapAdapter_ReconcilesDuplicate_On409OnlyWhenErpLookupConfirms()
     {
-        var handler = new StubHttpHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Conflict)
+        var handler = new StubHttpHandler((req, _) =>
         {
-            Content = new StringContent("""{"result":[{"ID_PEDIDO":"NER-EXISTENTE-999"}]}""", Encoding.UTF8, "application/json")
-        }));
+            if (req.RequestUri!.AbsoluteUri.Contains("/PRV_TB_PDV/GenNroPedido/"))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"result":[{"Result":"502"}]}""", Encoding.UTF8, "application/json")
+                });
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Conflict)
+            {
+                Content = new StringContent("""{"result":[{"ID_PEDIDO":"NER-EXISTENTE-999"}]}""", Encoding.UTF8, "application/json")
+            });
+        });
 
         var lookup = new StubConfirmationLookup(new ErpOrderConfirmation(true, "NER-EXISTENTE-999", "999", "ABERTO"));
         var adapter = new NereusIntegrationAdapter(
@@ -298,7 +326,17 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task Adapter_DoesNotRetryUnknownOutcome_WhenIdempotencyNotVerified()
     {
-        var handler = new StubHttpHandler((_, _) => throw new TaskCanceledException("Timeout"));
+        var procCalls = 0;
+        var handler = new StubHttpHandler((req, _) =>
+        {
+            if (req.RequestUri!.AbsoluteUri.Contains("/PRV_TB_PDV/GenNroPedido/"))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"result":[{"Result":"503"}]}""", Encoding.UTF8, "application/json")
+                });
+            Interlocked.Increment(ref procCalls);
+            throw new TaskCanceledException("Timeout");
+        });
         var lookup = new StubConfirmationLookup(new ErpOrderConfirmation(false, null, null, null));
         var adapter = new NereusIntegrationAdapter(
             new AppOptions
@@ -318,13 +356,23 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
         Assert.False(res.Accepted);
         Assert.Equal("OUTCOME_UNKNOWN_NO_RETRY", res.Outcome);
         Assert.Equal("NEREUS_TIMEOUT_NO_RETRY", res.Code);
-        Assert.Equal(1, handler.CallCount);
+        Assert.Equal(1, procCalls);
     }
 
     [Fact]
     public async Task Adapter_RetriesTransientTimeout_OnlyWhenIdempotencyExplicitlyVerified()
     {
-        var handler = new StubHttpHandler((_, _) => throw new TaskCanceledException("Timeout"));
+        var procCalls = 0;
+        var handler = new StubHttpHandler((req, _) =>
+        {
+            if (req.RequestUri!.AbsoluteUri.Contains("/PRV_TB_PDV/GenNroPedido/"))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"result":[{"Result":"504"}]}""", Encoding.UTF8, "application/json")
+                });
+            Interlocked.Increment(ref procCalls);
+            throw new TaskCanceledException("Timeout");
+        });
         var lookup = new StubConfirmationLookup(new ErpOrderConfirmation(false, null, null, null));
         var adapter = new NereusIntegrationAdapter(
             new AppOptions
@@ -344,7 +392,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
         Assert.False(res.Accepted);
         Assert.Equal("TIMEOUT", res.Outcome);
         Assert.Equal("NEREUS_TIMEOUT", res.Code);
-        Assert.Equal(3, handler.CallCount);
+        Assert.Equal(3, procCalls);
     }
 
     [Fact]
@@ -606,5 +654,131 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
 
         Assert.False(res.IsValid);
         Assert.Contains(res.Issues, i => i.Code == "STATION_REQUIRED");
+    }
+
+    [Fact]
+    public void DataSnapProtocol_NeverFallsBackToSeller3771_AndSupportsPreDavOrcOs()
+    {
+        var baseOrder = BuildSampleOrder() with { IdVen = 2900 };
+        var preDoc = DataSnapProtocolMapper.BuildProcPedidoInvoke(baseOrder with { Tipo = "PEDIDO" }, 3, 3, nroPedido: "17");
+        var davDoc = DataSnapProtocolMapper.BuildProcPedidoInvoke(baseOrder with { Tipo = "DAV" }, 3, 3, nroPedido: "351410");
+        var orcDoc = DataSnapProtocolMapper.BuildProcPedidoInvoke(baseOrder with { Tipo = "ORCAMENTO" }, 3, 3, nroPedido: "3");
+        var osDoc = DataSnapProtocolMapper.BuildProcPedidoInvoke(baseOrder with { Tipo = "OS" }, 3, 3, nroPedido: "2");
+
+        Assert.Equal(2900, preDoc.IdVen);
+        Assert.Equal(2900, preDoc.IdOpe);
+        Assert.Equal("PRE", preDoc.Tipo);
+        Assert.Equal("17", preDoc.NroPedido);
+
+        Assert.Equal("DAV", davDoc.Tipo);
+        Assert.Equal("351410", davDoc.NroPedido);
+
+        Assert.Equal("ORC", orcDoc.Tipo);
+        Assert.Equal("3", orcDoc.NroPedido);
+
+        Assert.Equal("DAV-OS", osDoc.Tipo);
+        Assert.Equal("2", osDoc.NroPedido);
+
+        // Nunca cai silenciosamente em 3771 (BALCAO) quando IdVen=1
+        var adminOrder = BuildSampleOrder() with { IdVen = 1 };
+        var adminDoc = DataSnapProtocolMapper.BuildProcPedidoInvoke(adminOrder, 3, 3, nroPedido: "18");
+        Assert.NotEqual(3771, adminDoc.IdVen);
+        Assert.Equal(1, adminDoc.IdVen);
+    }
+
+    [Fact]
+    public async Task DataSnapAdapter_BlocksTransmission_WhenGenNroPedidoReturnsZeroOrFails()
+    {
+        var procPedidoCalled = 0;
+        var handler = new StubHttpHandler((req, _) =>
+        {
+            if (req.RequestUri!.AbsoluteUri.Contains("/PRV_TB_PDV/GenNroPedido/"))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"result":[{"Result":"0"}]}""", Encoding.UTF8, "application/json")
+                });
+            }
+            Interlocked.Increment(ref procPedidoCalled);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        });
+
+        var lookup = new StubConfirmationLookup(new ErpOrderConfirmation(false, null, null, null));
+        var adapter = new NereusIntegrationAdapter(
+            new AppOptions { ErpWriteEnabled = true, NereusIntermediaryBaseUrl = "http://homolog-anserver.local:8888" },
+            new StubHttpClientFactory(handler),
+            lookup,
+            NullLogger<NereusIntegrationAdapter>.Instance);
+
+        var res = await adapter.SendOrderAsync(BuildSampleOrder(), CancellationToken.None);
+
+        Assert.False(res.Accepted);
+        Assert.Equal("NEREUS_SEQUENCE_ERROR", res.Code);
+        Assert.Equal(0, procPedidoCalled);
+    }
+
+    [Fact]
+    public async Task DataSnapAdapter_BlocksWhenSellerIdMissingOrInvalid()
+    {
+        var handler = new StubHttpHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
+        var lookup = new StubConfirmationLookup(new ErpOrderConfirmation(false, null, null, null));
+        var adapter = new NereusIntegrationAdapter(
+            new AppOptions { ErpWriteEnabled = true, NereusIntermediaryBaseUrl = "http://homolog-anserver.local:8888" },
+            new StubHttpClientFactory(handler),
+            lookup,
+            NullLogger<NereusIntegrationAdapter>.Instance);
+
+        var res = await adapter.SendOrderAsync(BuildSampleOrder() with { IdVen = 0 }, CancellationToken.None);
+
+        Assert.False(res.Accepted);
+        Assert.Equal("SELLER_LINK_REQUIRED", res.Code);
+        Assert.Equal(0, handler.CallCount);
+    }
+
+    [Fact]
+    public async Task DataSnapAdapter_ConcurrentOrders_ReceiveDistinctSequentialNumbersFromGenNroPedido()
+    {
+        var seqCounter = 1000;
+        var capturedNumbers = new System.Collections.Concurrent.ConcurrentBag<string>();
+
+        var handler = new StubHttpHandler(async (req, _) =>
+        {
+            if (req.RequestUri!.AbsoluteUri.Contains("/PRV_TB_PDV/GenNroPedido/"))
+            {
+                var next = Interlocked.Increment(ref seqCounter);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent($$"""{"result":[{"Result":"{{next}}"}]}""", Encoding.UTF8, "application/json")
+                };
+            }
+
+            var body = await req.Content!.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(body);
+            var nro = doc.RootElement.GetProperty("NRO_PEDIDO").GetString()!;
+            capturedNumbers.Add(nro);
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent($$"""{"result":[{"ID_PEDIDO":"PED-{{nro}}"}]}""", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var lookup = new StubConfirmationLookup(new ErpOrderConfirmation(true, "PED-OK", "1001", "ABERTO"));
+        var adapter = new NereusIntegrationAdapter(
+            new AppOptions { ErpWriteEnabled = true, NereusIntermediaryBaseUrl = "http://homolog-anserver.local:8888" },
+            new StubHttpClientFactory(handler),
+            lookup,
+            NullLogger<NereusIntegrationAdapter>.Instance);
+
+        var tasks = Enumerable.Range(0, 10)
+            .Select(_ => adapter.SendOrderAsync(BuildSampleOrder() with { OperationUuid = Guid.NewGuid().ToString() }, CancellationToken.None))
+            .ToArray();
+
+        var results = await Task.WhenAll(tasks);
+
+        Assert.All(results, r => Assert.True(r.Accepted));
+        Assert.Equal(10, capturedNumbers.Count);
+        Assert.Equal(10, capturedNumbers.Distinct().Count());
+        Assert.DoesNotContain("0", capturedNumbers);
     }
 }

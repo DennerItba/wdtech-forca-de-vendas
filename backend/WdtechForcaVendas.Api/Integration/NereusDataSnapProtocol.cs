@@ -33,7 +33,7 @@ public sealed record DataSnapProcPedidoDocument(
     [property: JsonPropertyName("DT_VENDA")] string DtVenda,
     [property: JsonPropertyName("HR_VENDA")] string HrVenda,
     [property: JsonPropertyName("HR_VENDA_FECHAMENTO")] string HrVendaFechamento,
-    [property: JsonPropertyName("NRO_PEDIDO")] int NroPedido,
+    [property: JsonPropertyName("NRO_PEDIDO")] string NroPedido,
     [property: JsonPropertyName("VR_DESCONTO")] decimal VrDesconto,
     [property: JsonPropertyName("PER_DESCONTO")] decimal PerDesconto,
     [property: JsonPropertyName("VR_ACRESCIMO")] decimal VrAcrescimo,
@@ -161,7 +161,8 @@ public sealed record ErpOrderConfirmation(
     int ItensCount = 0,
     int PagamentosCount = 0,
     decimal PagamentosTotal = 0m,
-    bool PendenciaFinanceira = false);
+    bool PendenciaFinanceira = false,
+    bool SemNumeracao = false);
 
 public interface IErpOrderConfirmationLookup
 {
@@ -180,10 +181,81 @@ public static class DataSnapProtocolMapper
     private static readonly CultureInfo PtBr = CultureInfo.GetCultureInfo("pt-BR");
 
     public const string DefaultCallMethodPath = "/datasnap/rest/TDynamicServerModuleSession/%22CallMethodOnServerJSON%22/PRV_TB_PDV/ProcPedido/";
+    public const string DefaultGenNroPedidoPath = "/datasnap/rest/TDynamicServerModuleSession/%22CallMethodOnServerJSON%22/PRV_TB_PDV/GenNroPedido/";
     public const string DefaultSearchDbxReaderPath = "/datasnap/rest/TDynamicServerModuleSession/SearchToDBXReader";
     public const string DefaultSearchXmlPath = "/datasnap/rest/TDynamicServerModuleSession/SearchToXML";
     public const string ProcPedidoProvider = "PRV_TB_PDV";
     public const string ProcPedidoMethodName = "ProcPedido";
+    public const string GenNroPedidoMethodName = "GenNroPedido";
+
+    /// <summary>
+    /// Resolve o tipo nativo do pedido no Nereus (TB_SEQUENCIA.TABELA / VND_PEDIDO.TIPO).
+    /// Suporta PRE, DAV, ORC e DAV-OS.
+    /// </summary>
+    public static string ResolveNativeOrderType(string? tipo)
+    {
+        var norm = (tipo ?? string.Empty).Trim().ToUpperInvariant();
+        return norm switch
+        {
+            "ORCAMENTO" or "ORC" => "ORC",
+            "DAV" => "DAV",
+            "DAV-OS" or "OS" => "DAV-OS",
+            _ => "PRE"
+        };
+    }
+
+    public static bool IsValidCommercialNumber(string? nroPedido)
+    {
+        if (string.IsNullOrWhiteSpace(nroPedido)) return false;
+        var trimmed = nroPedido.Trim();
+        return trimmed != "0" && !trimmed.Equals("null", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Interpreta o retorno oficial do método DataSnap PRV_TB_PDV.GenNroPedido:
+    /// {"result":[{"Result":"16"}]}
+    /// </summary>
+    public static (bool Ok, string? NroPedido, string? Error) ParseGenNroPedidoResponse(string? rawBody)
+    {
+        if (string.IsNullOrWhiteSpace(rawBody))
+            return (false, null, "Resposta vazia do servidor Nereus ao gerar número do pedido.");
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(rawBody);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("error", out var errProp) && errProp.ValueKind == System.Text.Json.JsonValueKind.String)
+                return (false, null, errProp.GetString());
+
+            if (root.TryGetProperty("result", out var resArr) && resArr.ValueKind == System.Text.Json.JsonValueKind.Array && resArr.GetArrayLength() > 0)
+            {
+                var first = resArr[0];
+                string? candidate = null;
+                if (first.ValueKind == System.Text.Json.JsonValueKind.Object)
+                {
+                    if (first.TryGetProperty("Result", out var rProp))
+                        candidate = rProp.ValueKind == System.Text.Json.JsonValueKind.String ? rProp.GetString() : rProp.ToString();
+                    else if (first.TryGetProperty("NRO_PEDIDO", out var nProp))
+                        candidate = nProp.ValueKind == System.Text.Json.JsonValueKind.String ? nProp.GetString() : nProp.ToString();
+                }
+                else if (first.ValueKind == System.Text.Json.JsonValueKind.String)
+                {
+                    candidate = first.GetString();
+                }
+                else if (first.ValueKind == System.Text.Json.JsonValueKind.Number)
+                {
+                    candidate = first.ToString();
+                }
+
+                if (IsValidCommercialNumber(candidate))
+                    return (true, candidate!.Trim(), null);
+            }
+            return (false, null, "Número sequencial inválido ou zerado retornado por GenNroPedido.");
+        }
+        catch (Exception ex)
+        {
+            return (false, null, $"Falha ao interpretar retorno de GenNroPedido: {ex.Message}");
+        }
+    }
 
     public static DataSnapProcPedidoDocument BuildProcPedidoInvoke(
         LocalOrderDto order,
@@ -192,7 +264,8 @@ public static class DataSnapProtocolMapper
         long idTipoEstoque = 1,
         long? idAgendaPgto = null,
         IReadOnlyDictionary<long, long>? prodDptoMap = null,
-        IReadOnlyDictionary<long, long>? pgtoAgendaMap = null)
+        IReadOnlyDictionary<long, long>? pgtoAgendaMap = null,
+        string? nroPedido = null)
     {
         var canonical = NereusOrderMapper.MapFromLocalOrder(order);
         var idPedidoUpper = order.OperationUuid.Trim().ToUpperInvariant();
@@ -200,10 +273,11 @@ public static class DataSnapProtocolMapper
         var pdvSelecionadoStr = idPdvSelecionado.HasValue && idPdvSelecionado.Value > 0 ? idPdvSelecionado.Value.ToString(CultureInfo.InvariantCulture) : null;
         var dtVendaBr = canonical.DtVenda.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
         var hrAtual = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-        var isOrcamento = string.Equals(order.Tipo, "ORCAMENTO", StringComparison.OrdinalIgnoreCase);
+        var nativeTipo = ResolveNativeOrderType(order.Tipo);
+        var isOrcamento = string.Equals(nativeTipo, "ORC", StringComparison.OrdinalIgnoreCase);
 
-        // Se o vendedor for 1 (admin local sem cadastro em fn_pes.vendedor='SIM'), usa vendedor padrão BALCAO (3771)
-        var effectiveVen = canonical.IdVen <= 1 ? 3771L : canonical.IdVen;
+        // Vendedor real vinculado ao usuário autenticado (sem fallback para 3771/BALCAO)
+        var effectiveVen = canonical.IdVen;
 
         var nullObj = new Dictionary<string, object?>
         {
@@ -348,7 +422,7 @@ public static class DataSnapProtocolMapper
             IdOpe: effectiveVen,
             IdVen: effectiveVen,
             IdPgto: normalizedPgtos.FirstOrDefault()?.IdPgto ?? canonical.Pagamentos.FirstOrDefault()?.IdPgto,
-            Tipo: isOrcamento ? "ORC" : "PRE",
+            Tipo: nativeTipo,
             TipoVenda: "L",
             Situacao: "PRONTO",
             Status: "ABERTO",
@@ -356,7 +430,7 @@ public static class DataSnapProtocolMapper
             DtVenda: dtVendaBr,
             HrVenda: hrAtual,
             HrVendaFechamento: hrAtual,
-            NroPedido: 0,
+            NroPedido: IsValidCommercialNumber(nroPedido) ? nroPedido!.Trim() : "0",
             VrDesconto: Math.Round(canonical.VrDesconto, 2),
             PerDesconto: Math.Round(canonical.PerDesconto, 4),
             VrAcrescimo: 0m,

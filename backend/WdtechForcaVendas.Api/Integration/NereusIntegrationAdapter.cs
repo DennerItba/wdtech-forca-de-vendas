@@ -86,6 +86,23 @@ public sealed class NereusIntegrationAdapter(
                     prodDptoMap[item.IdProd] = dpto.Value;
             }
         }
+        if (order.IdVen <= 0)
+        {
+            return new NereusIntegrationResult(
+                Accepted: false,
+                BlockedBySafetyFlag: false,
+                DuplicateReconciled: false,
+                Outcome: "REJECTED_BUSINESS",
+                Code: "SELLER_LINK_REQUIRED",
+                Message: "Usuário sem vendedor válido vinculado no Nereus. Regularize o vínculo do vendedor antes de finalizar a venda.",
+                ErpPedidoId: null,
+                HttpStatusCode: StatusCodes.Status422UnprocessableEntity,
+                DurationMs: 0,
+                AttemptsMade: 0,
+                PayloadJson: "{}");
+        }
+
+        var nativeTipo = DataSnapProtocolMapper.ResolveNativeOrderType(order.Tipo);
         var dataSnapInvoke = DataSnapProtocolMapper.BuildProcPedidoInvoke(
             order,
             idPdvOrigem: erpCfg?.EstacaoId,
@@ -153,6 +170,44 @@ public sealed class NereusIntegrationAdapter(
         var timeoutSec = Math.Clamp(options.NereusTimeoutSeconds, 2, 60);
 
         var client = httpClientFactory.CreateClient("NereusIntermediary");
+
+        // 3. Solicita numeração sequencial oficial ao Nereus via PRV_TB_PDV.GenNroPedido (TB_SEQUENCIA FOR UPDATE)
+        // Nunca gera numeração paralela, nunca usa MAX+1 e nunca envia NRO_PEDIDO=0.
+        var (seqOk, officialNroPedido, seqErr, seqHttp) = await RequestOfficialOrderNumberAsync(
+            client, dsCfg, nativeTipo, order.IdEmp, timeoutSec, ct);
+        if (!seqOk || !DataSnapProtocolMapper.IsValidCommercialNumber(officialNroPedido))
+        {
+            sw.Stop();
+            var msg = !string.IsNullOrWhiteSpace(seqErr)
+                ? $"Não foi possível obter a numeração oficial do pedido no Nereus: {seqErr}"
+                : "Não foi possível obter a numeração oficial do pedido no Nereus.";
+            logger.LogError(
+                "Falha ao obter numeração oficial via PRV_TB_PDV.GenNroPedido (Tipo={Tipo}, Emp={Emp}, UUID={Uuid}): {Err}",
+                nativeTipo, order.IdEmp, order.OperationUuid, msg);
+            return new NereusIntegrationResult(
+                Accepted: false,
+                BlockedBySafetyFlag: false,
+                DuplicateReconciled: false,
+                Outcome: "REJECTED_PROTOCOL",
+                Code: "NEREUS_SEQUENCE_ERROR",
+                Message: msg,
+                ErpPedidoId: null,
+                HttpStatusCode: seqHttp,
+                DurationMs: sw.ElapsedMilliseconds,
+                AttemptsMade: 0,
+                PayloadJson: payloadJson);
+        }
+
+        dataSnapInvoke = DataSnapProtocolMapper.BuildProcPedidoInvoke(
+            order,
+            idPdvOrigem: erpCfg?.EstacaoId,
+            idPdvSelecionado: erpCfg?.PdvSelecionadoId,
+            idAgendaPgto: idAgendaPgto,
+            prodDptoMap: prodDptoMap,
+            pgtoAgendaMap: pgtoAgendaMap,
+            nroPedido: officialNroPedido);
+        payloadJson = JsonSerializer.Serialize(dataSnapInvoke, JsonOpts);
+
         int attempt = 0;
 
         while (attempt <= maxRetries)
@@ -226,7 +281,7 @@ public sealed class NereusIntegrationAdapter(
                         candidateId,
                         ct);
 
-                    if (!confirmation.ConfirmedInErp || string.IsNullOrWhiteSpace(confirmation.ErpPedidoId))
+                    if (!confirmation.ConfirmedInErp || string.IsNullOrWhiteSpace(confirmation.ErpPedidoId) || confirmation.SemNumeracao)
                     {
                         sw.Stop();
                         return new NereusIntegrationResult(
@@ -234,8 +289,10 @@ public sealed class NereusIntegrationAdapter(
                             BlockedBySafetyFlag: false,
                             DuplicateReconciled: false,
                             Outcome: "OUTCOME_UNKNOWN_NO_RETRY",
-                            Code: "ERP_CONFIRMATION_NOT_FOUND",
-                            Message: "Aguardando confirmação do Nereus.",
+                            Code: confirmation.SemNumeracao ? "ERP_ORDER_NUMBER_ZERO" : "ERP_CONFIRMATION_NOT_FOUND",
+                            Message: confirmation.SemNumeracao
+                                ? "Pedido gravado sem numeração comercial válida no Nereus. Verifique na Gestão de Pedidos."
+                                : "Aguardando confirmação do Nereus.",
                             ErpPedidoId: null,
                             HttpStatusCode: statusCode,
                             DurationMs: sw.ElapsedMilliseconds,
@@ -481,6 +538,66 @@ public sealed class NereusIntegrationAdapter(
             // fallback silencioso
         }
         return null;
+    }
+
+    /// <summary>
+    /// Invoca a rotina oficial do Nereus (anServer.exe -> PRV_TB_PDV.GenNroPedido)
+    /// que executa TRN_CD_SEQUENCIA sobre TB_SEQUENCIA com SELECT ... FOR UPDATE.
+    /// Seguro para vendas simultâneas e aplicável a PRE, DAV, ORC e DAV-OS.
+    /// </summary>
+    public async Task<(bool Ok, string? NroPedido, string? Error, int? HttpStatus)> RequestOfficialOrderNumberAsync(
+        HttpClient client,
+        NereusDataSnapConfig dsCfg,
+        string nativeTipo,
+        long idEmp,
+        int timeoutSec,
+        CancellationToken ct)
+    {
+        var genUrl = $"{dsCfg.BaseUrl.TrimEnd('/')}/{DataSnapProtocolMapper.DefaultGenNroPedidoPath.TrimStart('/')}";
+        // Ordem posicional exata lida por GenNroPedido (TJSONObject.Get(0)=TABELA, Get(1)=ID_EMP)
+        var reqBody = $"{{\"TABELA\":\"{nativeTipo}\",\"ID_EMP\":\"{idEmp}\"}}";
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, genUrl)
+            {
+                Content = new StringContent(reqBody, Encoding.UTF8, "application/json")
+            };
+            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            AttachDataSnapAuthAndSession(req, dsCfg);
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
+
+            using var resp = await client.SendAsync(req, cts.Token);
+            var status = (int)resp.StatusCode;
+            CaptureDataSnapSession(resp);
+            var raw = await resp.Content.ReadAsStringAsync(cts.Token);
+
+            if (resp.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                ClearSession();
+                return (false, null, "Falha de autenticação DataSnap ao solicitar número do pedido.", status);
+            }
+            if (!resp.IsSuccessStatusCode)
+            {
+                return (false, null, $"Servidor Nereus retornou HTTP {status} em GenNroPedido.", status);
+            }
+
+            var (ok, nro, err) = DataSnapProtocolMapper.ParseGenNroPedidoResponse(raw);
+            return (ok, nro, err, status);
+        }
+        catch (TaskCanceledException)
+        {
+            return (false, null, "Tempo limite excedido ao obter numeração sequencial no Nereus.", null);
+        }
+        catch (HttpRequestException ex)
+        {
+            return (false, null, $"Sem comunicação com o servidor Nereus para gerar numeração ({ex.Message}).", null);
+        }
+        catch (Exception ex)
+        {
+            return (false, null, ex.Message, null);
+        }
     }
 
     private void AttachDataSnapAuthAndSession(HttpRequestMessage req, NereusDataSnapConfig dsCfg)

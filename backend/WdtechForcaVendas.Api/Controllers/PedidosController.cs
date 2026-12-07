@@ -41,7 +41,8 @@ public sealed class PedidosController(
             request,
             ct,
             idVenStrictScope: isPriv ? null : idVen,
-            verifiedApproval: approval);
+            verifiedApproval: approval,
+            idVenOrder: idVen);
         return Ok(result);
     }
 
@@ -62,7 +63,8 @@ public sealed class PedidosController(
             request,
             ct,
             idVenStrictScope: isPriv ? null : idVen,
-            verifiedApproval: approval);
+            verifiedApproval: approval,
+            idVenOrder: idVen);
         var (order, wasDuplicate) = localDb.UpsertLocalOrder(request, idEmp, idVen, revalidation);
 
         // Consome a liberação gerencial ao finalizar o pedido (impede reutilização indevida)
@@ -154,7 +156,8 @@ public sealed class PedidosController(
             revalReq,
             ct,
             idVenStrictScope: isPriv ? null : idVen,
-            verifiedApproval: approval);
+            verifiedApproval: approval,
+            idVenOrder: order.IdVen);
         if (!reval.IsValid)
         {
             var errorDetails = reval.Issues
