@@ -70,10 +70,12 @@ public sealed class CatalogoController(AnsgReadOnlyRepository ansgRepo, LocalOpe
     }
 
     [HttpGet("vendedores")]
-    public async Task<ActionResult<IReadOnlyList<VendedorDto>>> GetVendedores(CancellationToken ct)
+    public async Task<ActionResult<IReadOnlyList<VendedorDto>>> GetVendedores(
+        [FromQuery] string? q = null,
+        CancellationToken ct = default)
     {
         var (_, idVen, isPriv) = GetScope();
-        var all = await ansgRepo.GetVendedoresAsync(ct);
+        var all = await ansgRepo.GetVendedoresAsync(ct, q);
         return Ok(isPriv ? all : all.Where(v => v.IdVen == idVen).ToList());
     }
 

@@ -51,9 +51,11 @@ function formatCommercialOrderNumber(order: LocalOrder): string {
     return `Pedido Nº ${raw}`;
   }
   if (order.erpIntegrado || order.status === 'confirmado') {
-    return order.tipo === 'ORCAMENTO' ? 'Orçamento enviado ao Nereus' : 'Pré-venda registrada no Nereus';
+    return order.tipo === 'ORC' || order.tipo === 'ORCAMENTO'
+      ? 'Orçamento enviado ao Nereus'
+      : `Pedido (${order.tipo}) registrado no Nereus`;
   }
-  return order.tipo === 'ORCAMENTO' ? 'Orçamento pendente' : 'Pedido pendente';
+  return order.tipo === 'ORC' || order.tipo === 'ORCAMENTO' ? 'Orçamento pendente' : `Pedido (${order.tipo}) pendente`;
 }
 
 function sanitizeCommercialMessage(order: LocalOrder): string | null {
@@ -94,21 +96,23 @@ export function SincronizacaoPage({
   const handleDownloadOfflinePack = async () => {
     if (!isOnline) return;
     setDownloadingPack(true);
-    setFeedback({ type: 'info', text: 'Baixando carga offline (clientes, produtos e formas de pagamento)...' });
+    setFeedback({ type: 'info', text: 'Baixando carga offline (clientes, produtos, vendedores e pagamentos)...' });
     try {
-      const [cliRes, prodRes, pgtoRes] = await Promise.all([
+      const [cliRes, prodRes, pgtoRes, venRes] = await Promise.all([
         api.searchClientes({ page: 1, pageSize: 200 }),
         api.searchProdutos({ page: 1, pageSize: 200 }),
         api.getPagamentos(),
+        api.getVendedores(),
       ]);
       await Promise.all([
         cacheCatalogSnapshot('clientes', cliRes.items),
         cacheCatalogSnapshot('produtos', prodRes.items),
         cacheCatalogSnapshot('pagamentos', pgtoRes),
+        cacheCatalogSnapshot('vendedores', venRes),
       ]);
       setFeedback({
         type: 'info',
-        text: `Carga offline atualizada: ${cliRes.items.length} clientes, ${prodRes.items.length} produtos e ${pgtoRes.length} formas de pagamento.`,
+        text: `Carga offline atualizada: ${cliRes.items.length} clientes, ${prodRes.items.length} produtos, ${venRes.length} vendedores e ${pgtoRes.length} formas de pagamento.`,
       });
     } catch {
       setFeedback({ type: 'err', text: 'Não foi possível concluir a carga offline. Verifique a conexão.' });
@@ -177,12 +181,15 @@ export function SincronizacaoPage({
     try {
       await api.salvarPedido({
         operationUuid: order.operationUuid,
+        idVen: order.idVen > 0 ? order.idVen : null,
+        idOpe: order.idOpe ?? null,
         idCli: order.idCli,
         clienteNome: order.clienteNome,
         tipo: order.tipo,
         idPgto: order.idPgto,
         pgtoDescricao: order.pgtoDescricao,
         parcelas: order.parcelas,
+        pagamentos: order.pagamentos ?? [],
         observacoes: order.observacoes,
         salvarComoRascunho: order.status === 'rascunho',
         itens: order.itens,

@@ -253,6 +253,18 @@ export interface Produto {
   categoria?: string | null;
 }
 
+export interface VendedorOption {
+  idVen: number;
+  nome: string;
+  fantasia?: string | null;
+  email?: string | null;
+}
+
+export interface SelectedVendedor {
+  idVen: number;
+  nome: string;
+}
+
 export interface FormaPagamento {
   idPgto: number;
   descricao: string;
@@ -289,10 +301,12 @@ export interface OrderPaymentInput {
   primeiroVencimento?: string | null;
 }
 
-export type NativeOrderType = 'DAV' | 'PRE' | 'DAV-OS' | 'ORC' | 'PEDIDO' | 'ORCAMENTO';
+export type NativeOrderType = 'DAV' | 'PRE' | 'DAV-OS' | 'ORC';
 
 export interface CartState {
   operationUuid: string;
+  vendedor?: SelectedVendedor | null;
+  idOpe?: number | null;
   cliente: Cliente | null;
   tipo: NativeOrderType;
   idPgto: number | null;
@@ -332,9 +346,10 @@ export interface LocalOrder {
   operationUuid: string;
   idEmp: number;
   idVen: number;
+  idOpe?: number | null;
   idCli: number;
   clienteNome: string;
-  tipo: 'PEDIDO' | 'ORCAMENTO' | string;
+  tipo: NativeOrderType | string;
   status: OrderQueueStatus;
   idPgto?: number | null;
   pgtoDescricao?: string | null;

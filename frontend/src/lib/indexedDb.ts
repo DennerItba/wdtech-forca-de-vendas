@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { CartState, Cliente, FormaPagamento, LocalOrder, Produto } from '@/types/api';
+import type { CartState, Cliente, FormaPagamento, LocalOrder, Produto, VendedorOption } from '@/types/api';
 
 export interface OfflinePreCliente {
   localUuid: string;
@@ -133,8 +133,8 @@ export async function deleteOfflinePreCliente(localUuid: string): Promise<void> 
 const CLIENTES_CACHE_SCHEMA = 'cli_only_v2';
 
 export async function cacheCatalogSnapshot(
-  key: 'produtos' | 'clientes' | 'pagamentos',
-  data: Produto[] | Cliente[] | FormaPagamento[],
+  key: 'produtos' | 'clientes' | 'pagamentos' | 'vendedores',
+  data: Produto[] | Cliente[] | FormaPagamento[] | VendedorOption[],
   scope?: string
 ) {
   const db = await getDb();
@@ -147,7 +147,7 @@ export async function cacheCatalogSnapshot(
 }
 
 export async function loadCatalogSnapshot<T>(
-  key: 'produtos' | 'clientes' | 'pagamentos',
+  key: 'produtos' | 'clientes' | 'pagamentos' | 'vendedores',
   scope?: string
 ): Promise<T[]> {
   const db = await getDb();

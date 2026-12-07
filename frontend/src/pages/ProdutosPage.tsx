@@ -22,7 +22,7 @@ import { Badge, Button, Card, Input } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { cacheCatalogSnapshot, loadCatalogSnapshot } from '@/lib/indexedDb';
 import { formatBRL } from '@/lib/utils';
-import type { CartState, FormaPagamento, Produto, UserProfile } from '@/types/api';
+import type { CartState, FormaPagamento, Produto, UserProfile, VendedorOption } from '@/types/api';
 
 type CatalogViewMode = 'grade' | 'lista';
 type ProductSort = 'desc_asc' | 'desc_desc' | 'cod_asc' | 'cod_desc' | 'ean_asc';
@@ -33,6 +33,7 @@ interface ProdutosPageProps {
   mode?: 'catalogo' | 'novo-pedido';
   cart: CartState;
   user: UserProfile;
+  vendedores: VendedorOption[];
   pagamentos: FormaPagamento[];
   isOnline: boolean;
   onAddProduct: (produto: Produto, useAtacado: boolean) => void;
@@ -47,6 +48,7 @@ export function ProdutosPage({
   mode = 'catalogo',
   cart,
   user,
+  vendedores,
   pagamentos,
   isOnline,
   onAddProduct,
@@ -582,6 +584,7 @@ export function ProdutosPage({
           <CartPanel
             cart={cart}
             user={user}
+            vendedores={vendedores}
             pagamentos={pagamentos}
             isOnline={isOnline}
             onUpdateCart={onUpdateCart}

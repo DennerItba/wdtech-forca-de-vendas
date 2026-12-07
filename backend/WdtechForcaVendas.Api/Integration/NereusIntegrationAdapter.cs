@@ -114,7 +114,22 @@ public sealed class NereusIntegrationAdapter(
                 PayloadJson: "{}");
         }
 
-        var nativeTipo = DataSnapProtocolMapper.ResolveNativeOrderType(order.Tipo);
+        if (!DataSnapProtocolMapper.TryResolveNativeOrderType(order.Tipo, out var nativeTipo, out var tipoErr))
+        {
+            return new NereusIntegrationResult(
+                Accepted: false,
+                BlockedBySafetyFlag: false,
+                DuplicateReconciled: false,
+                Outcome: "REJECTED_BUSINESS",
+                Code: "INVALID_ORDER_TYPE",
+                Message: tipoErr ?? $"Modalidade de pedido '{order.Tipo}' inválida. Utilize DAV, PRE, OS (DAV-OS) ou ORC.",
+                ErpPedidoId: null,
+                HttpStatusCode: StatusCodes.Status422UnprocessableEntity,
+                DurationMs: 0,
+                AttemptsMade: 0,
+                PayloadJson: "{}");
+        }
+
         var dataSnapInvoke = DataSnapProtocolMapper.BuildProcPedidoInvoke(
             order,
             idPdvOrigem: erpCfg?.EstacaoId,
@@ -122,7 +137,8 @@ public sealed class NereusIntegrationAdapter(
             idAgendaPgto: idAgendaPgto,
             prodDptoMap: prodDptoMap,
             pgtoAgendaMap: pgtoAgendaMap,
-            pdvPgtoIdMap: pdvPgtoIdMap);
+            pdvPgtoIdMap: pdvPgtoIdMap,
+            idOpeOverride: order.IdOpe);
         var payloadJson = JsonSerializer.Serialize(dataSnapInvoke, JsonOpts);
         var sw = Stopwatch.StartNew();
 
@@ -230,7 +246,8 @@ public sealed class NereusIntegrationAdapter(
             prodDptoMap: prodDptoMap,
             pgtoAgendaMap: pgtoAgendaMap,
             nroPedido: officialNroPedido,
-            pdvPgtoIdMap: pdvPgtoIdMap);
+            pdvPgtoIdMap: pdvPgtoIdMap,
+            idOpeOverride: order.IdOpe);
         payloadJson = JsonSerializer.Serialize(dataSnapInvoke, JsonOpts);
 
         int attempt = 0;
@@ -304,7 +321,8 @@ public sealed class NereusIntegrationAdapter(
                         order.IdEmp,
                         order.OperationUuid,
                         candidateId,
-                        ct);
+                        ct,
+                        expectedNativeTipo: nativeTipo);
 
                     if (!confirmation.ConfirmedInErp
                         || string.IsNullOrWhiteSpace(confirmation.ErpPedidoId)
@@ -312,27 +330,32 @@ public sealed class NereusIntegrationAdapter(
                         || confirmation.PendenciaFinanceira
                         || !confirmation.TotaisConciliados
                         || !confirmation.VinculoComercialValido
-                        || !confirmation.SituacaoCompativel)
+                        || !confirmation.SituacaoCompativel
+                        || !confirmation.TipoCompativel)
                     {
                         sw.Stop();
-                        var failCode = confirmation.SemNumeracao
-                            ? "ERP_ORDER_NUMBER_ZERO"
-                            : confirmation.PendenciaFinanceira
-                                ? "ERP_FINANCIAL_PENDING"
-                                : !confirmation.TotaisConciliados
-                                    ? "ERP_TOTALS_MISMATCH"
-                                    : !confirmation.VinculoComercialValido
-                                        ? "ERP_COMMERCIAL_LINK_MISMATCH"
-                                        : !confirmation.SituacaoCompativel
-                                            ? "ERP_STATUS_INCOMPATIBLE"
-                                            : "ERP_CONFIRMATION_NOT_FOUND";
-                        var failMsg = confirmation.SemNumeracao
-                            ? "Pedido gravado sem numeração comercial válida no Nereus. Verifique na Gestão de Pedidos."
-                            : confirmation.PendenciaFinanceira
-                                ? "Pedido gravado no Nereus sem pagamento registrado."
-                                : !confirmation.TotaisConciliados
-                                    ? "Divergência entre totais de cabeçalho, itens e pagamentos no Nereus."
-                                    : "Aguardando confirmação do Nereus.";
+                        var failCode = !confirmation.TipoCompativel
+                            ? "ERP_ORDER_TYPE_MISMATCH"
+                            : confirmation.SemNumeracao
+                                ? "ERP_ORDER_NUMBER_ZERO"
+                                : confirmation.PendenciaFinanceira
+                                    ? "ERP_FINANCIAL_PENDING"
+                                    : !confirmation.TotaisConciliados
+                                        ? "ERP_TOTALS_MISMATCH"
+                                        : !confirmation.VinculoComercialValido
+                                            ? "ERP_COMMERCIAL_LINK_MISMATCH"
+                                            : !confirmation.SituacaoCompativel
+                                                ? "ERP_STATUS_INCOMPATIBLE"
+                                                : "ERP_CONFIRMATION_NOT_FOUND";
+                        var failMsg = !confirmation.TipoCompativel
+                            ? $"Modalidade divergente no Nereus: esperado {nativeTipo}, gravado {confirmation.ErpTipo ?? "desconhecido"}. Pedido não marcado como integrado."
+                            : confirmation.SemNumeracao
+                                ? "Pedido gravado sem numeração comercial válida no Nereus. Verifique na Gestão de Pedidos."
+                                : confirmation.PendenciaFinanceira
+                                    ? "Pedido gravado no Nereus sem pagamento registrado."
+                                    : !confirmation.TotaisConciliados
+                                        ? "Divergência entre totais de cabeçalho, itens e pagamentos no Nereus."
+                                        : "Aguardando confirmação do Nereus.";
                         return new NereusIntegrationResult(
                             Accepted: false,
                             BlockedBySafetyFlag: false,
@@ -371,7 +394,7 @@ public sealed class NereusIntegrationAdapter(
                 {
                     var (_, candidateId, _) = ParseDataSnapResult(rawBody, order.OperationUuid.ToUpperInvariant());
                     var confirmation = await confirmationLookup.ConfirmOrderExistsAsync(
-                        order.IdEmp, order.OperationUuid, candidateId, ct);
+                        order.IdEmp, order.OperationUuid, candidateId, ct, expectedNativeTipo: nativeTipo);
 
                     if (confirmation.ConfirmedInErp && !string.IsNullOrWhiteSpace(confirmation.ErpPedidoId))
                     {
@@ -423,7 +446,7 @@ public sealed class NereusIntegrationAdapter(
                     rawBody.Length > 1000 ? rawBody[..1000] : rawBody);
 
                 var postErrConfirm = await confirmationLookup.ConfirmOrderExistsAsync(
-                    order.IdEmp, order.OperationUuid, order.OperationUuid.ToUpperInvariant(), ct);
+                    order.IdEmp, order.OperationUuid, order.OperationUuid.ToUpperInvariant(), ct, expectedNativeTipo: nativeTipo);
                 if (postErrConfirm.ConfirmedInErp && !string.IsNullOrWhiteSpace(postErrConfirm.ErpPedidoId))
                 {
                     sw.Stop();

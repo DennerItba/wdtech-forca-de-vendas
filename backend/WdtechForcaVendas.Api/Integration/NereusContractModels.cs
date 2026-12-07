@@ -53,9 +53,9 @@ public static class NereusOrderMapper
 {
     public static NereusOrderEnvelope MapFromLocalOrder(LocalOrderDto order)
     {
-        var tipoNereus = string.Equals(order.Tipo, "ORCAMENTO", StringComparison.OrdinalIgnoreCase)
-            ? "ORC"
-            : "DAV";
+        var tipoNereus = DataSnapProtocolMapper.TryResolveNativeOrderType(order.Tipo, out var resolved, out _)
+            ? resolved
+            : (order.Tipo ?? string.Empty).Trim().ToUpperInvariant();
 
         var itens = order.Itens.Select((item, index) =>
         {

@@ -45,7 +45,7 @@ import { ProdutosPage } from '@/pages/ProdutosPage';
 import { SincronizacaoPage } from '@/pages/SincronizacaoPage';
 import { SobrePage } from '@/pages/SobrePage';
 import { VisitasPage } from '@/pages/VisitasPage';
-import type { CartState, Cliente, ErpPedidoDetalhe, FormaPagamento, LocalOrder, Produto, UserProfile } from '@/types/api';
+import type { CartState, Cliente, ErpPedidoDetalhe, FormaPagamento, LocalOrder, NativeOrderType, Produto, UserProfile, VendedorOption } from '@/types/api';
 
 type TabKey =
   | 'inicio'
@@ -61,9 +61,19 @@ type TabKey =
   | 'admin-area'
   | 'sobre';
 
-function createEmptyCart(): CartState {
+function normalizeOrderType(tipo?: string | null): NativeOrderType {
+  const t = (tipo || '').trim().toUpperCase();
+  if (t === 'PRE') return 'PRE';
+  if (t === 'DAV-OS' || t === 'OS') return 'DAV-OS';
+  if (t === 'ORC' || t === 'ORCAMENTO') return 'ORC';
+  return 'DAV';
+}
+
+function createEmptyCart(vendedor: CartState['vendedor'] = null): CartState {
   return {
     operationUuid: generateUuid(),
+    vendedor,
+    idOpe: null,
     cliente: null,
     tipo: 'DAV',
     idPgto: null,
@@ -85,6 +95,7 @@ export default function App() {
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [offlinePgtos, setOfflinePgtos] = useState<FormaPagamento[]>([]);
+  const [offlineVendedores, setOfflineVendedores] = useState<VendedorOption[]>([]);
   const [installPrompt, setInstallPrompt] = useState<{ prompt: () => Promise<void> } | null>(null);
   const [showSplash, setShowSplash] = useState(true);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
@@ -141,8 +152,11 @@ export default function App() {
     if (!user) return;
     loadCartFromIdb()
       .then((saved) => {
-        if (saved && saved.operationUuid) setCart(saved);
-        else setCart(createEmptyCart());
+        if (saved && saved.operationUuid) {
+          setCart({ ...saved, tipo: normalizeOrderType(saved.tipo) });
+        } else {
+          setCart(createEmptyCart());
+        }
       })
       .catch(() => {});
   }, [user]);
@@ -182,6 +196,50 @@ export default function App() {
       loadCatalogSnapshot<FormaPagamento>('pagamentos').then(setOfflinePgtos).catch(() => {});
     }
   }, [pgtosQuery.isError, isOnline]);
+
+  const vendedoresQuery = useQuery({
+    queryKey: ['vendedores', user?.id],
+    queryFn: async () => {
+      const list = await api.getVendedores();
+      cacheCatalogSnapshot('vendedores', list).catch(() => {});
+      return list;
+    },
+    enabled: !!user && isOnline,
+    staleTime: 5 * 60_000,
+  });
+
+  useEffect(() => {
+    if (vendedoresQuery.isError || !isOnline) {
+      loadCatalogSnapshot<VendedorOption>('vendedores').then(setOfflineVendedores).catch(() => {});
+    }
+  }, [vendedoresQuery.isError, isOnline]);
+
+  const vendedores = vendedoresQuery.data ?? offlineVendedores;
+
+  // Identifica automaticamente o vendedor vinculado ao usuário APENAS se for vendedor ativo real em public.fn_pes
+  useEffect(() => {
+    if (!user || vendedores.length === 0) return;
+    setCart((prev) => {
+      if (prev.vendedor && vendedores.some((v) => v.idVen === prev.vendedor!.idVen)) {
+        return prev;
+      }
+      const linked = user.idVen > 0 ? vendedores.find((v) => v.idVen === user.idVen) : undefined;
+      if (linked) {
+        const next: CartState = {
+          ...prev,
+          vendedor: { idVen: linked.idVen, nome: linked.fantasia?.trim() || linked.nome },
+        };
+        saveCartToIdb(next).catch(() => {});
+        return next;
+      }
+      if (prev.vendedor) {
+        const cleared: CartState = { ...prev, vendedor: null };
+        saveCartToIdb(cleared).catch(() => {});
+        return cleared;
+      }
+      return prev;
+    });
+  }, [user, vendedores]);
 
   const pagamentos = pgtosQuery.data ?? offlinePgtos;
 
@@ -230,8 +288,13 @@ export default function App() {
   };
 
   const handleEditOrder = (order: LocalOrder) => {
+    const matchedVen = vendedores.find((v) => v.idVen === order.idVen);
     updateCart(() => ({
       operationUuid: order.operationUuid,
+      vendedor: matchedVen
+        ? { idVen: matchedVen.idVen, nome: matchedVen.fantasia?.trim() || matchedVen.nome }
+        : null,
+      idOpe: order.idOpe ?? null,
       cliente: {
         idCli: order.idCli,
         razao: order.clienteNome,
@@ -240,14 +303,7 @@ export default function App() {
         crediarioLiberado: false,
         bloqueado: false,
       },
-      tipo:
-        order.tipo === 'ORC' || order.tipo === 'ORCAMENTO'
-          ? 'ORC'
-          : order.tipo === 'DAV-OS' || order.tipo === 'OS'
-            ? 'DAV-OS'
-            : order.tipo === 'PRE' || order.tipo === 'PEDIDO'
-              ? 'PRE'
-              : 'DAV',
+      tipo: normalizeOrderType(order.tipo),
       idPgto: order.idPgto ?? null,
       pgtoDescricao: order.pgtoDescricao ?? '',
       parcelas: order.parcelas || 1,
@@ -273,6 +329,10 @@ export default function App() {
 
   const handleSubmitOrder = async (asDraft: boolean) => {
     if (!user || !cart.cliente || cart.itens.length === 0) return;
+    if (!asDraft && (!cart.vendedor || cart.vendedor.idVen <= 0)) {
+      showToast('Selecione um vendedor ativo do Nereus antes de finalizar a venda.');
+      return;
+    }
     setSubmitting(true);
 
     const subtotal = cart.itens.reduce((acc, i) => acc + i.precoUnitario * i.quantidade, 0);
@@ -281,12 +341,18 @@ export default function App() {
       0
     );
     const vrTotal = Math.max(0, subtotal - vrDesconto);
+    const effectiveIdVen = cart.vendedor?.idVen ?? null;
+    const linkedOperator = vendedores.find((v) => v.idVen === user.idVen)?.idVen ?? null;
+    const effectiveIdOpe = cart.idOpe ?? linkedOperator ?? effectiveIdVen;
+    const exactTipo = normalizeOrderType(cart.tipo);
 
     const payload = {
       operationUuid: cart.operationUuid,
+      idVen: effectiveIdVen,
+      idOpe: effectiveIdOpe,
       idCli: cart.cliente.idCli,
       clienteNome: cart.cliente.razao,
-      tipo: cart.tipo,
+      tipo: exactTipo,
       idPgto: cart.idPgto,
       pgtoDescricao: cart.pgtoDescricao,
       parcelas: cart.parcelas,
@@ -336,10 +402,11 @@ export default function App() {
       const offlineOrder: LocalOrder = {
         operationUuid: cart.operationUuid,
         idEmp: user.idEmp,
-        idVen: user.idVen,
+        idVen: effectiveIdVen ?? 0,
+        idOpe: effectiveIdOpe,
         idCli: cart.cliente.idCli,
         clienteNome: cart.cliente.razao,
-        tipo: cart.tipo,
+        tipo: exactTipo,
         status: asDraft ? 'rascunho' : 'pendente',
         idPgto: cart.idPgto,
         pgtoDescricao: cart.pgtoDescricao,
@@ -362,7 +429,7 @@ export default function App() {
     } finally {
       setSubmitting(false);
       if (!asDraft) {
-        const fresh = createEmptyCart();
+        const fresh = createEmptyCart(cart.vendedor ?? null);
         setCart(fresh);
         saveCartToIdb(fresh).catch(() => {});
         setTab('meus-pedidos');
@@ -395,8 +462,12 @@ export default function App() {
 
   const handleDuplicateErpOrder = (detail: ErpPedidoDetalhe) => {
     const cab = detail.cabecalho;
+    const matchedVen = vendedores.find((v) => v.idVen === cab.idVen);
     const duplicated: CartState = {
       operationUuid: generateUuid(),
+      vendedor: matchedVen
+        ? { idVen: matchedVen.idVen, nome: matchedVen.fantasia?.trim() || matchedVen.nome }
+        : cart.vendedor ?? null,
       cliente: {
         idCli: cab.idCli,
         razao: cab.clienteNome,
@@ -406,14 +477,7 @@ export default function App() {
         crediarioLiberado: true,
         bloqueado: false,
       },
-      tipo:
-        cab.tipo === 'ORC'
-          ? 'ORC'
-          : cab.tipo === 'DAV-OS'
-            ? 'DAV-OS'
-            : cab.tipo === 'PRE'
-              ? 'PRE'
-              : 'DAV',
+      tipo: normalizeOrderType(cab.tipo),
       idPgto: detail.pagamentos[0]?.idPgto ?? null,
       pgtoDescricao: detail.pagamentos.map((p) => p.descricao).join(' + '),
       parcelas: 1,
@@ -645,6 +709,7 @@ export default function App() {
               mode={tab === 'novo-pedido' ? 'novo-pedido' : 'catalogo'}
               cart={cart}
               user={user}
+              vendedores={vendedores}
               pagamentos={pagamentos}
               isOnline={isOnline}
               onAddProduct={handleAddProduct}
@@ -664,6 +729,7 @@ export default function App() {
             <CartPanel
               cart={cart}
               user={user}
+              vendedores={vendedores}
               pagamentos={pagamentos}
               isOnline={isOnline}
               onUpdateCart={updateCart}

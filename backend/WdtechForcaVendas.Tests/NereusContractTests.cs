@@ -26,7 +26,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
         });
     }
 
-    private static LocalOrderDto BuildSampleOrder(string tipo = "PEDIDO") => new(
+    private static LocalOrderDto BuildSampleOrder(string tipo = "DAV") => new(
         OperationUuid: Guid.NewGuid().ToString(),
         IdEmp: 1,
         IdVen: 10,
@@ -75,11 +75,13 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
     private sealed class StubConfirmationLookup(ErpOrderConfirmation result) : IErpOrderConfirmationLookup
     {
         public int LookupCalls { get; private set; }
+        public string? LastExpectedNativeTipo { get; private set; }
 
         public Task<ErpOrderConfirmation> ConfirmOrderExistsAsync(
-            long idEmp, string operationUuid, string? candidateErpPedidoId, CancellationToken ct)
+            long idEmp, string operationUuid, string? candidateErpPedidoId, CancellationToken ct, string? expectedNativeTipo = null)
         {
             LookupCalls++;
+            LastExpectedNativeTipo = expectedNativeTipo;
             return Task.FromResult(result);
         }
     }
@@ -87,7 +89,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public void DataSnapProtocolMapper_BuildsExactProcPedidoDocument_FromBalcaoApk()
     {
-        var order = BuildSampleOrder("PEDIDO");
+        var order = BuildSampleOrder("PRE");
         var doc = DataSnapProtocolMapper.BuildProcPedidoInvoke(order, idPdvOrigem: 28, idPdvSelecionado: null);
         var json = JsonSerializer.Serialize(doc);
 
@@ -441,7 +443,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
 
         var opUuid = Guid.NewGuid().ToString();
         var req = new CreateLocalOrderRequest(
-            opUuid, 1, "Cliente Restart", "PEDIDO", 1, "PIX", 1, "Teste crash", false, null, null,
+            opUuid, 1, "Cliente Restart", "DAV", 1, "PIX", 1, "Teste crash", false, null, null,
             [new OrderItemInputDto(10, "Prod", null, "UN", 1, 20m, 0, 5, false)]);
         var reval = new OrderRevalidationResultDto(true, false, 20m, 0m, 20m, []);
 
@@ -488,7 +490,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
     public void PaymentValidator_BlocksSale_WhenNoPaymentProvided()
     {
         var res = OrderPaymentValidator.Validate(
-            "PEDIDO", isDraft: false, 100.00m,
+            "DAV", isDraft: false, 100.00m,
             configuredEstacaoId: 3,
             Array.Empty<OrderPaymentInputDto>(),
             BuildAuthorizedPdvPayments());
@@ -509,7 +511,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
         Assert.True(orc.IsValid);
 
         var draft = OrderPaymentValidator.Validate(
-            "PEDIDO", isDraft: true, 100.00m,
+            "DAV", isDraft: true, 100.00m,
             configuredEstacaoId: 3,
             Array.Empty<OrderPaymentInputDto>(),
             BuildAuthorizedPdvPayments());
@@ -520,7 +522,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
     public void PaymentValidator_BlocksPartialPayment_AndComputesRemainingBalance()
     {
         var res = OrderPaymentValidator.Validate(
-            "PEDIDO", isDraft: false, 104.70m,
+            "DAV", isDraft: false, 104.70m,
             configuredEstacaoId: 3,
             [new OrderPaymentInputDto(12, "CARTAO", 50.00m, 1)],
             BuildAuthorizedPdvPayments());
@@ -541,7 +543,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
         };
 
         var res = OrderPaymentValidator.Validate(
-            "PEDIDO", isDraft: false, 104.70m,
+            "DAV", isDraft: false, 104.70m,
             configuredEstacaoId: 3,
             payments,
             BuildAuthorizedPdvPayments());
@@ -582,7 +584,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
     public void PaymentValidator_BlocksUnauthorizedOrInvalidPayment_AndInvalidInstallments()
     {
         var unauth = OrderPaymentValidator.Validate(
-            "PEDIDO", isDraft: false, 100.00m,
+            "DAV", isDraft: false, 100.00m,
             configuredEstacaoId: 3,
             [new OrderPaymentInputDto(999, "CHEQUE NÃO AUTORIZADO", 100.00m, 1)],
             BuildAuthorizedPdvPayments());
@@ -590,7 +592,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
         Assert.Contains(unauth.Issues, i => i.Code == "PAYMENT_NOT_AUTHORIZED_FOR_PDV");
 
         var badParc = OrderPaymentValidator.Validate(
-            "PEDIDO", isDraft: false, 100.00m,
+            "DAV", isDraft: false, 100.00m,
             configuredEstacaoId: 3,
             [new OrderPaymentInputDto(19, "PIX", 100.00m, 3)],
             BuildAuthorizedPdvPayments());
@@ -598,7 +600,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
         Assert.Contains(badParc.Issues, i => i.Code == "INVALID_INSTALLMENTS");
 
         var minParc = OrderPaymentValidator.Validate(
-            "PEDIDO", isDraft: false, 50.00m,
+            "DAV", isDraft: false, 50.00m,
             configuredEstacaoId: 3,
             [new OrderPaymentInputDto(12, "CARTAO", 50.00m, 3)],
             BuildAuthorizedPdvPayments());
@@ -610,7 +612,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
     public void PaymentValidator_AllowsCashChange_AndBlocksNonCashOverpayment()
     {
         var cashChange = OrderPaymentValidator.Validate(
-            "PEDIDO", isDraft: false, 85.00m,
+            "DAV", isDraft: false, 85.00m,
             configuredEstacaoId: 3,
             [new OrderPaymentInputDto(1, "DINHEIRO", 100.00m, 1)],
             BuildAuthorizedPdvPayments());
@@ -634,7 +636,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
         Assert.Equal(15.00m, doc.VrTroco);
 
         var cardOverpay = OrderPaymentValidator.Validate(
-            "PEDIDO", isDraft: false, 85.00m,
+            "DAV", isDraft: false, 85.00m,
             configuredEstacaoId: 3,
             [new OrderPaymentInputDto(12, "CARTAO", 100.00m, 1)],
             BuildAuthorizedPdvPayments());
@@ -647,7 +649,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
     public void PaymentValidator_BlocksWhenStationMissing()
     {
         var res = OrderPaymentValidator.Validate(
-            "PEDIDO", isDraft: false, 50.00m,
+            "DAV", isDraft: false, 50.00m,
             configuredEstacaoId: null,
             [new OrderPaymentInputDto(1, "DINHEIRO", 50.00m, 1)],
             BuildAuthorizedPdvPayments());
@@ -660,7 +662,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
     public void DataSnapProtocol_NeverFallsBackToSeller3771_AndSupportsPreDavOrcOs()
     {
         var baseOrder = BuildSampleOrder() with { IdVen = 2900 };
-        var preDoc = DataSnapProtocolMapper.BuildProcPedidoInvoke(baseOrder with { Tipo = "PEDIDO" }, 3, 3, nroPedido: "17");
+        var preDoc = DataSnapProtocolMapper.BuildProcPedidoInvoke(baseOrder with { Tipo = "PRE" }, 3, 3, nroPedido: "17");
         var davDoc = DataSnapProtocolMapper.BuildProcPedidoInvoke(baseOrder with { Tipo = "DAV" }, 3, 3, nroPedido: "351410");
         var orcDoc = DataSnapProtocolMapper.BuildProcPedidoInvoke(baseOrder with { Tipo = "ORCAMENTO" }, 3, 3, nroPedido: "3");
         var osDoc = DataSnapProtocolMapper.BuildProcPedidoInvoke(baseOrder with { Tipo = "OS" }, 3, 3, nroPedido: "2");
@@ -929,5 +931,184 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
             pdvFormas);
         Assert.False(pastDue.IsValid);
         Assert.Contains(pastDue.Issues, i => i.Code == "PAST_DUE_DATE");
+    }
+
+    [Theory]
+    [InlineData("DAV", "DAV")]
+    [InlineData("PRE", "PRE")]
+    [InlineData("OS", "DAV-OS")]
+    [InlineData("DAV-OS", "DAV-OS")]
+    [InlineData("ORC", "ORC")]
+    [InlineData("ORCAMENTO", "ORC")]
+    public void Modality_ResolvesStrictlyWithoutFallbackToPre(string input, string expected)
+    {
+        Assert.True(DataSnapProtocolMapper.TryResolveNativeOrderType(input, out var resolved, out var err));
+        Assert.Equal(expected, resolved);
+        Assert.Null(err);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("PEDIDO")]
+    [InlineData("INVALIDA")]
+    public async Task Modality_RejectsInvalidTypes_WithoutCallingHttpOrFallingBackToPre(string? invalidTipo)
+    {
+        Assert.False(DataSnapProtocolMapper.TryResolveNativeOrderType(invalidTipo, out _, out var err));
+        Assert.False(string.IsNullOrWhiteSpace(err));
+
+        var handler = new StubHttpHandler((_, _) => throw new InvalidOperationException("Não deve chamar HTTP para modalidade inválida!"));
+        var lookup = new StubConfirmationLookup(new ErpOrderConfirmation(false, null, null, null));
+        var adapter = new NereusIntegrationAdapter(
+            new AppOptions { ErpWriteEnabled = true, NereusIntermediaryBaseUrl = "http://homolog-anserver.local:8888" },
+            new StubHttpClientFactory(handler),
+            lookup,
+            NullLogger<NereusIntegrationAdapter>.Instance);
+
+        var res = await adapter.SendOrderAsync(BuildSampleOrder(invalidTipo ?? ""), CancellationToken.None);
+        Assert.False(res.Accepted);
+        Assert.Equal("REJECTED_BUSINESS", res.Outcome);
+        Assert.Equal("INVALID_ORDER_TYPE", res.Code);
+        Assert.Equal(0, handler.CallCount);
+    }
+
+    [Theory]
+    [InlineData("DAV", "DAV")]
+    [InlineData("PRE", "PRE")]
+    [InlineData("OS", "DAV-OS")]
+    [InlineData("ORC", "ORC")]
+    public async Task DataSnapAdapter_PreservesExactModality_AcrossGenNroPedidoProcPedidoAndLookup(
+        string requestedTipo,
+        string expectedNativeTipo)
+    {
+        string? genTabela = null;
+        string? procTipo = null;
+
+        var handler = new StubHttpHandler(async (req, _) =>
+        {
+            var body = await req.Content!.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(body);
+            if (req.RequestUri!.AbsoluteUri.Contains("/PRV_TB_PDV/GenNroPedido/"))
+            {
+                genTabela = doc.RootElement.GetProperty("TABELA").GetString();
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"result":[{"Result":"12345"}]}""", Encoding.UTF8, "application/json")
+                };
+            }
+
+            procTipo = doc.RootElement.GetProperty("TIPO").GetString();
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"result":[{"ID_PEDIDO":"OK-MOD"}]}""", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var lookup = new StubConfirmationLookup(new ErpOrderConfirmation(
+            ConfirmedInErp: true,
+            ErpPedidoId: "OK-MOD",
+            NroPedido: "12345",
+            ErpStatus: "ABERTO",
+            ErpTipo: expectedNativeTipo,
+            TipoCompativel: true));
+
+        var adapter = new NereusIntegrationAdapter(
+            new AppOptions { ErpWriteEnabled = true, NereusIntermediaryBaseUrl = "http://homolog-anserver.local:8888" },
+            new StubHttpClientFactory(handler),
+            lookup,
+            NullLogger<NereusIntegrationAdapter>.Instance);
+
+        var res = await adapter.SendOrderAsync(BuildSampleOrder(requestedTipo), CancellationToken.None);
+
+        Assert.True(res.Accepted);
+        Assert.Equal(expectedNativeTipo, genTabela);
+        Assert.Equal(expectedNativeTipo, procTipo);
+        Assert.Equal(expectedNativeTipo, lookup.LastExpectedNativeTipo);
+    }
+
+    [Fact]
+    public async Task DataSnapAdapter_RejectsIntegration_WhenErpModalityMismatchesRequestedModality()
+    {
+        var handler = new StubHttpHandler((req, _) =>
+        {
+            if (req.RequestUri!.AbsoluteUri.Contains("/PRV_TB_PDV/GenNroPedido/"))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"result":[{"Result":"999"}]}""", Encoding.UTF8, "application/json")
+                });
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"result":[{"ID_PEDIDO":"OK-MISMATCH"}]}""", Encoding.UTF8, "application/json")
+            });
+        });
+
+        // Solicitou DAV mas ERP gravou PRE -> NUNCA pode confirmar como integrado!
+        var lookup = new StubConfirmationLookup(new ErpOrderConfirmation(
+            ConfirmedInErp: false,
+            ErpPedidoId: "OK-MISMATCH",
+            NroPedido: "999",
+            ErpStatus: "ABERTO",
+            ErpTipo: "PRE",
+            TipoCompativel: false));
+
+        var adapter = new NereusIntegrationAdapter(
+            new AppOptions { ErpWriteEnabled = true, NereusIntermediaryBaseUrl = "http://homolog-anserver.local:8888" },
+            new StubHttpClientFactory(handler),
+            lookup,
+            NullLogger<NereusIntegrationAdapter>.Instance);
+
+        var res = await adapter.SendOrderAsync(BuildSampleOrder("DAV"), CancellationToken.None);
+
+        Assert.False(res.Accepted);
+        Assert.Equal("ERP_ORDER_TYPE_MISMATCH", res.Code);
+        Assert.Contains("DAV", res.Message);
+        Assert.Contains("PRE", res.Message);
+    }
+
+    [Fact]
+    public void DataSnapProtocol_FillsIdVenOnHeaderAndAllItems_AndKeepsIdOpeSeparate()
+    {
+        var order = BuildSampleOrder("DAV") with
+        {
+            IdVen = 2900,
+            IdOpe = 42,
+            Itens =
+            [
+                new OrderItemInputDto(101, "Item 1", null, "UN", 1, 50m, 0, 10, false),
+                new OrderItemInputDto(102, "Item 2", null, "UN", 2, 20m, 0, 10, false)
+            ]
+        };
+
+        var doc = DataSnapProtocolMapper.BuildProcPedidoInvoke(
+            order, idPdvOrigem: 3, nroPedido: "351410", idOpeOverride: order.IdOpe);
+
+        Assert.Equal(2900, doc.IdVen);
+        Assert.Equal(42, doc.IdOpe);
+        Assert.All(doc.VndPedidoProd, item => Assert.Equal(2900, item.IdVen));
+    }
+
+    [Fact]
+    public void LocalOperationalDb_PreservesOfflineOrderModalitySellerAndOperator()
+    {
+        var tempDb = Path.Combine(Path.GetTempPath(), $"wdtech_offline_mod_{Guid.NewGuid():N}.db");
+        var opts = new AppOptions { LocalDatabasePath = tempDb };
+        var protector = new WdtechForcaVendas.Api.Security.CredentialProtector("strong-test-key-offline-mod-2026!!");
+        var db = new WdtechForcaVendas.Api.Data.LocalOperationalDb(opts, protector, new ErpConnectionConfig());
+
+        var opUuid = Guid.NewGuid().ToString();
+        var req = new CreateLocalOrderRequest(
+            opUuid, 205, "Cliente Offline", "DAV", 1, "DINHEIRO", 1, "Pedido offline", false, null, null,
+            [new OrderItemInputDto(10, "Prod", null, "UN", 1, 50m, 0, 5, false)],
+            IdVen: 2900,
+            IdOpe: 42);
+        var reval = new OrderRevalidationResultDto(true, false, 50m, 0m, 50m, []);
+
+        db.UpsertLocalOrder(req, idEmp: 1, idVen: 2900, reval, idOpe: 42);
+        var loaded = db.GetLocalOrder(opUuid, idEmp: 1, isPrivileged: true, idVen: 2900);
+
+        Assert.NotNull(loaded);
+        Assert.Equal("DAV", loaded!.Tipo);
+        Assert.Equal(2900, loaded.IdVen);
+        Assert.Equal(42, loaded.IdOpe);
     }
 }

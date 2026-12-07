@@ -52,8 +52,8 @@ public static class OrderPaymentValidator
     {
         var issues = new List<OrderValidationIssueDto>();
         var totalRounded = RoundMoney(totalVenda);
-        var nativeTipo = DataSnapProtocolMapper.ResolveNativeOrderType(tipoPedido);
-        var isOrcamento = string.Equals(nativeTipo, "ORC", StringComparison.OrdinalIgnoreCase);
+        var hasValidTipo = DataSnapProtocolMapper.TryResolveNativeOrderType(tipoPedido, out var nativeTipo, out _);
+        var isOrcamento = hasValidTipo && string.Equals(nativeTipo, "ORC", StringComparison.OrdinalIgnoreCase);
 
         // Fluxo de orçamento ou rascunho não exige fechamento financeiro obrigatório
         if (isOrcamento || isDraft)

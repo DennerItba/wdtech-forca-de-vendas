@@ -311,7 +311,7 @@ public sealed record CreateLocalOrderRequest(
     string OperationUuid,
     long IdCli,
     string ClienteNome,
-    string Tipo, // PEDIDO ou ORCAMENTO
+    string Tipo, // DAV, PRE, DAV-OS (OS) ou ORC
     long? IdPgto,
     string? PgtoDescricao,
     int Parcelas,
@@ -320,7 +320,9 @@ public sealed record CreateLocalOrderRequest(
     string? GerenteAprovador,
     string? MotivoLiberacaoDesconto,
     IReadOnlyList<OrderItemInputDto> Itens,
-    IReadOnlyList<OrderPaymentInputDto>? Pagamentos = null);
+    IReadOnlyList<OrderPaymentInputDto>? Pagamentos = null,
+    long? IdVen = null,
+    long? IdOpe = null);
 
 public sealed record OrderValidationIssueDto(
     string Severity, // ERROR | WARNING
@@ -360,7 +362,8 @@ public sealed record LocalOrderDto(
     DateTime CreatedAtUtc,
     DateTime UpdatedAtUtc,
     DateTime? SyncedAtUtc,
-    IReadOnlyList<OrderPaymentInputDto>? Pagamentos = null);
+    IReadOnlyList<OrderPaymentInputDto>? Pagamentos = null,
+    long? IdOpe = null);
 
 public sealed record SyncErrorLogDto(
     long Id,

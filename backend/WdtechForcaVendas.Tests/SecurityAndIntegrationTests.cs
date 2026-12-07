@@ -132,7 +132,7 @@ public class SecurityAndIntegrationTests : IClassFixture<WebApplicationFactory<P
             OperationUuid: opUuid,
             IdCli: 1,
             ClienteNome: "Cliente Concorrência",
-            Tipo: "PEDIDO",
+            Tipo: "DAV",
             IdPgto: 1,
             PgtoDescricao: "DINHEIRO",
             Parcelas: 1,
@@ -179,7 +179,7 @@ public class SecurityAndIntegrationTests : IClassFixture<WebApplicationFactory<P
             OperationUuid: opUuid,
             IdCli: 1,
             ClienteNome: "Cliente Teste Local",
-            Tipo: "PEDIDO",
+            Tipo: "DAV",
             IdPgto: 1,
             PgtoDescricao: "DINHEIRO",
             Parcelas: 1,
@@ -275,5 +275,33 @@ public class SecurityAndIntegrationTests : IClassFixture<WebApplicationFactory<P
         Assert.Equal("http://127.0.0.1:8889", resolved.BaseUrl);
         Assert.Equal("nereus_homolog", resolved.Username);
         Assert.Equal(secretPass, resolved.Password);
+    }
+
+    [Fact]
+    public async Task SellerOverride_IsBlockedForNonPrivilegedVendedor()
+    {
+        var client = _factory.CreateClient();
+        var loginResp = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest("vendedor", "Vendas@2026"));
+        loginResp.EnsureSuccessStatusCode();
+        var auth = await loginResp.Content.ReadFromJsonAsync<LoginResponse>();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", auth!.Token);
+
+        var req = new CreateLocalOrderRequest(
+            OperationUuid: Guid.NewGuid().ToString(),
+            IdCli: 1,
+            ClienteNome: "Cliente Teste",
+            Tipo: "DAV",
+            IdPgto: 1,
+            PgtoDescricao: "DINHEIRO",
+            Parcelas: 1,
+            Observacoes: null,
+            SalvarComoRascunho: true,
+            GerenteAprovador: null,
+            MotivoLiberacaoDesconto: null,
+            Itens: [new OrderItemInputDto(1, "Prod", null, "UN", 1, 10m, 0, 5, false)],
+            IdVen: 9999);
+
+        var resp = await client.PostAsJsonAsync("/api/pedidos", req);
+        Assert.Equal(HttpStatusCode.Forbidden, resp.StatusCode);
     }
 }

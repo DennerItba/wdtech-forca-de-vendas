@@ -198,7 +198,8 @@ public sealed class LocalOperationalDb
             "ALTER TABLE local_orders ADD COLUMN sync_in_flight_at_utc TEXT NULL;",
             "ALTER TABLE erp_config ADD COLUMN estacao_id INTEGER NULL;",
             "ALTER TABLE erp_config ADD COLUMN pdv_selecionado_id INTEGER NULL;",
-            "ALTER TABLE local_orders ADD COLUMN payments_json TEXT NULL;"
+            "ALTER TABLE local_orders ADD COLUMN payments_json TEXT NULL;",
+            "ALTER TABLE local_orders ADD COLUMN id_ope INTEGER NULL;"
         })
         {
             try
@@ -571,7 +572,8 @@ public sealed class LocalOperationalDb
         CreateLocalOrderRequest req,
         long idEmp,
         long idVen,
-        OrderRevalidationResultDto revalidation)
+        OrderRevalidationResultDto revalidation,
+        long? idOpe = null)
     {
         using var conn = OpenConnection();
         using (var begin = conn.CreateCommand())
@@ -631,19 +633,21 @@ public sealed class LocalOperationalDb
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 INSERT INTO local_orders (
-                    operation_uuid, id_emp, id_ven, id_cli, cliente_nome, tipo, status,
+                    operation_uuid, id_emp, id_ven, id_ope, id_cli, cliente_nome, tipo, status,
                     id_pgto, pgto_descricao, parcelas, observacoes,
                     subtotal, vr_desconto, per_desconto, vr_total,
                     items_json, revalidation_json, erp_pedido_id, erp_mensagem, erp_integrado,
                     created_at_utc, updated_at_utc, synced_at_utc, payments_json
                 ) VALUES (
-                    $uuid, $emp, $ven, $cli, $clinome, $tipo, $status,
+                    $uuid, $emp, $ven, $ope, $cli, $clinome, $tipo, $status,
                     $pgto, $pgtodesc, $parc, $obs,
                     $sub, $desc, $pdesc, $tot,
                     $items, $reval, NULL, $msg, 0,
                     $now, $now, NULL, $pgtosJson
                 )
                 ON CONFLICT(operation_uuid) DO UPDATE SET
+                    id_ven = excluded.id_ven,
+                    id_ope = excluded.id_ope,
                     id_cli = excluded.id_cli,
                     cliente_nome = excluded.cliente_nome,
                     tipo = excluded.tipo,
@@ -665,9 +669,10 @@ public sealed class LocalOperationalDb
             cmd.Parameters.AddWithValue("$uuid", req.OperationUuid.Trim());
             cmd.Parameters.AddWithValue("$emp", idEmp);
             cmd.Parameters.AddWithValue("$ven", idVen);
+            cmd.Parameters.AddWithValue("$ope", (object?)(idOpe ?? req.IdOpe) ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$cli", req.IdCli);
             cmd.Parameters.AddWithValue("$clinome", req.ClienteNome);
-            cmd.Parameters.AddWithValue("$tipo", string.IsNullOrWhiteSpace(req.Tipo) ? "PEDIDO" : req.Tipo.ToUpperInvariant());
+            cmd.Parameters.AddWithValue("$tipo", string.IsNullOrWhiteSpace(req.Tipo) ? "" : req.Tipo.Trim().ToUpperInvariant());
             cmd.Parameters.AddWithValue("$status", status);
             cmd.Parameters.AddWithValue("$pgto", (object?)effectiveIdPgto ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$pgtodesc", (object?)effectivePgtoDesc ?? DBNull.Value);
@@ -1156,6 +1161,12 @@ public sealed class LocalOperationalDb
         if (payOrd >= 0 && !r.IsDBNull(payOrd))
             payments = JsonSerializer.Deserialize<List<OrderPaymentInputDto>>(r.GetString(payOrd), JsonOpts);
 
+        long? idOpe = null;
+        var opeOrd = -1;
+        try { opeOrd = r.GetOrdinal("id_ope"); } catch { }
+        if (opeOrd >= 0 && !r.IsDBNull(opeOrd))
+            idOpe = r.GetInt64(opeOrd);
+
         return new LocalOrderDto(
             OperationUuid: r.GetString(0),
             IdEmp: r.GetInt64(1),
@@ -1180,7 +1191,8 @@ public sealed class LocalOperationalDb
             CreatedAtUtc: DateTime.Parse(r.GetString(20)).ToUniversalTime(),
             UpdatedAtUtc: DateTime.Parse(r.GetString(21)).ToUniversalTime(),
             SyncedAtUtc: r.IsDBNull(22) ? null : DateTime.Parse(r.GetString(22)).ToUniversalTime(),
-            Pagamentos: payments);
+            Pagamentos: payments,
+            IdOpe: idOpe);
     }
 
     public IReadOnlyList<VisitaComercialDto> ListVisitas(

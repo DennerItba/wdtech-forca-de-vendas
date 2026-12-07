@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   AlertTriangle,
+  BadgeCheck,
   CheckCircle2,
   FileText,
   Lock,
@@ -10,6 +11,7 @@ import {
   Printer,
   RefreshCw,
   Save,
+  Search,
   Send,
   ShoppingCart,
   Trash2,
@@ -26,11 +28,13 @@ import type {
   OrderPaymentInput,
   OrderRevalidationResult,
   UserProfile,
+  VendedorOption,
 } from '@/types/api';
 
 interface CartPanelProps {
   cart: CartState;
   user: UserProfile;
+  vendedores: VendedorOption[];
   pagamentos: FormaPagamento[];
   isOnline: boolean;
   onUpdateCart: (updater: (prev: CartState) => CartState) => void;
@@ -42,6 +46,7 @@ interface CartPanelProps {
 export function CartPanel({
   cart,
   user,
+  vendedores,
   pagamentos,
   isOnline,
   onUpdateCart,
@@ -60,6 +65,25 @@ export function CartPanel({
   const [newPgtoId, setNewPgtoId] = useState<number | ''>('');
   const [newPgtoValor, setNewPgtoValor] = useState<string>('');
   const [newPgtoParcelas, setNewPgtoParcelas] = useState<number>(1);
+  const [sellerPickerOpen, setSellerPickerOpen] = useState(false);
+  const [sellerQuery, setSellerQuery] = useState('');
+
+  const isPrivileged = user.role === 'Admin' || user.role === 'Gerente';
+  const filteredVendedores = vendedores.filter((v) => {
+    const q = sellerQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      String(v.idVen).includes(q) ||
+      v.nome.toLowerCase().includes(q) ||
+      (v.fantasia ?? '').toLowerCase().includes(q)
+    );
+  });
+  const sellerBlockingReason =
+    !cart.vendedor || cart.vendedor.idVen <= 0
+      ? isPrivileged
+        ? 'Selecione um vendedor ativo do Nereus antes de finalizar o pedido.'
+        : 'Usuário sem vendedor ativo vinculado no Nereus. Solicite a regularização ao administrador.'
+      : null;
 
   const subtotal = Number(
     cart.itens.reduce((acc, i) => acc + i.precoUnitario * i.quantidade, 0).toFixed(2)
@@ -90,14 +114,15 @@ export function CartPanel({
   const selectedNewForma = pagamentos.find((p) => p.idPgto === Number(newPgtoId));
   const maxParcelasNew = selectedNewForma ? Math.max(1, selectedNewForma.parcelaQtdeMax) : 1;
 
-  const isOrcamento = cart.tipo === 'ORC' || cart.tipo === 'ORCAMENTO';
-  const activeNativeTipo: 'DAV' | 'PRE' | 'DAV-OS' | 'ORC' = isOrcamento
-    ? 'ORC'
-    : cart.tipo === 'DAV-OS'
-      ? 'DAV-OS'
-      : cart.tipo === 'PRE' || cart.tipo === 'PEDIDO'
-        ? 'PRE'
-        : 'DAV';
+  const isOrcamento = cart.tipo === 'ORC';
+  const activeNativeTipo: 'DAV' | 'PRE' | 'DAV-OS' | 'ORC' =
+    cart.tipo === 'ORC'
+      ? 'ORC'
+      : cart.tipo === 'DAV-OS'
+        ? 'DAV-OS'
+        : cart.tipo === 'PRE'
+          ? 'PRE'
+          : 'DAV';
 
   // Validação obrigatória de fechamento para VENDA (DAV/PRE/DAV-OS); ORÇAMENTO (ORC) separado
   const paymentBlockingReason = (() => {
@@ -171,9 +196,10 @@ export function CartPanel({
     try {
       const res = await api.revalidarPedido({
         operationUuid: cart.operationUuid,
+        idVen: cart.vendedor?.idVen ?? null,
         idCli: cart.cliente.idCli,
         clienteNome: cart.cliente.razao,
-        tipo: cart.tipo,
+        tipo: activeNativeTipo,
         idPgto: cart.idPgto,
         pgtoDescricao: cart.pgtoDescricao,
         parcelas: cart.parcelas,
@@ -221,7 +247,7 @@ export function CartPanel({
   const whatsappUrl = buildWhatsAppMessage({
     tipo: isOrcamento ? 'ORCAMENTO' : 'PEDIDO',
     clienteNome: cart.cliente?.razao || 'Cliente não selecionado',
-    vendedorNome: user.nome,
+    vendedorNome: cart.vendedor ? `#${cart.vendedor.idVen} ${cart.vendedor.nome}` : user.nome,
     pgtoDescricao: cart.pgtoDescricao,
     parcelas: cart.parcelas,
     observacoes: cart.observacoes,
@@ -250,7 +276,7 @@ export function CartPanel({
       .join('');
 
     win.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8" />
-      <title>WDTECH Força de Vendas — ${cart.tipo === 'ORCAMENTO' ? 'Orçamento' : 'Pedido'}</title>
+      <title>WDTECH Força de Vendas — ${isOrcamento ? 'Orçamento' : activeNativeTipo}</title>
       <style>
         body { font-family: Inter, Segoe UI, Arial, sans-serif; color: #030817; margin: 28px; }
         .hdr { display:flex; align-items:center; justify-content:space-between; background:#030817; color:#E8EDF5; padding:18px 22px; border-radius:14px; border-bottom:3px solid #00C8FF; }
@@ -276,12 +302,12 @@ export function CartPanel({
           </div>
         </div>
         <div style="text-align:right;font-size:12px;">
-          <div style="font-size:15px;font-weight:800;color:#00C8FF;">${cart.tipo === 'ORCAMENTO' ? 'ORÇAMENTO COMERCIAL' : 'RESUMO DO PEDIDO'}</div>
+          <div style="font-size:15px;font-weight:800;color:#00C8FF;">${isOrcamento ? 'ORÇAMENTO COMERCIAL' : `RESUMO DO PEDIDO (${activeNativeTipo})`}</div>
           <div>Emissão: ${new Date().toLocaleString('pt-BR')}</div>
         </div>
       </div>
       <div class="meta">
-        <div><strong>Cliente:</strong> ${cart.cliente?.razao ?? 'Não selecionado'}<br/><strong>Vendedor:</strong> ${user.nome}</div>
+        <div><strong>Cliente:</strong> ${cart.cliente?.razao ?? 'Não selecionado'}<br/><strong>Vendedor:</strong> ${cart.vendedor ? `#${cart.vendedor.idVen} ${cart.vendedor.nome}` : user.nome}</div>
         <div><strong>Pagamento:</strong> ${cart.pgtoDescricao || 'A definir'} (${cart.parcelas}x)<br/><strong>Observações:</strong> ${cart.observacoes || '—'}</div>
       </div>
       <table>
@@ -308,7 +334,8 @@ export function CartPanel({
           <div>
             <h2 className="text-sm font-bold leading-tight">Carrinho Persistente</h2>
             <p className="text-[11px] text-sky-200/80">
-              Vendedor: {user.nome} • {cart.itens.length} {cart.itens.length === 1 ? 'item' : 'itens'}
+              {cart.vendedor ? `Ven #${cart.vendedor.idVen} ${cart.vendedor.nome}` : 'Vendedor pendente'} •{' '}
+              {cart.itens.length} {cart.itens.length === 1 ? 'item' : 'itens'}
             </p>
           </div>
         </div>
@@ -333,6 +360,102 @@ export function CartPanel({
             </button>
           ))}
         </div>
+      </div>
+
+      {/* Vendedor do Pedido (public.fn_pes ativo) */}
+      <div className="border-b border-[var(--border-subtle)] p-3 pb-2.5">
+        {cart.vendedor ? (
+          <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-elevated)]/70 p-2.5">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                <p className="truncate text-xs font-bold">
+                  #{cart.vendedor.idVen} — {cart.vendedor.nome}
+                </p>
+              </div>
+              <p className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                Vendedor ativo no Nereus (ID_VEN)
+              </p>
+            </div>
+            {(isPrivileged || vendedores.length > 1) && (
+              <Button variant="ghost" size="sm" onClick={() => setSellerPickerOpen((o) => !o)}>
+                {sellerPickerOpen ? 'Fechar' : 'Trocar'}
+              </Button>
+            )}
+          </div>
+        ) : (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-300">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>Selecionar Vendedor Ativo</span>
+              </div>
+              {vendedores.length > 0 && (
+                <Button size="sm" variant="secondary" onClick={() => setSellerPickerOpen((o) => !o)}>
+                  {sellerPickerOpen ? 'Ocultar' : 'Selecionar'}
+                </Button>
+              )}
+            </div>
+            {vendedores.length === 0 && (
+              <p className="mt-1 text-[11px] text-amber-200/80">
+                Nenhum vendedor ativo vinculado a este usuário. Regularize o vínculo com o administrador.
+              </p>
+            )}
+          </div>
+        )}
+
+        {(sellerPickerOpen || (!cart.vendedor && vendedores.length > 0)) && vendedores.length > 0 && (
+          <div className="mt-2 space-y-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+              <Input
+                placeholder="Pesquisar vendedor por nome ou código..."
+                value={sellerQuery}
+                onChange={(e) => setSellerQuery(e.target.value)}
+                className="h-8 pl-8 text-xs"
+              />
+            </div>
+            <div className="max-h-36 divide-y divide-[var(--border-subtle)]/60 overflow-y-auto">
+              {filteredVendedores.length === 0 ? (
+                <p className="py-2 text-center text-[11px] text-[var(--text-muted)]">
+                  Nenhum vendedor encontrado.
+                </p>
+              ) : (
+                filteredVendedores.map((v) => {
+                  const displayName = v.fantasia?.trim() || v.nome;
+                  const selected = cart.vendedor?.idVen === v.idVen;
+                  return (
+                    <button
+                      key={v.idVen}
+                      type="button"
+                      onClick={() => {
+                        onUpdateCart((prev) => ({
+                          ...prev,
+                          vendedor: { idVen: v.idVen, nome: displayName },
+                        }));
+                        setSellerPickerOpen(false);
+                        setSellerQuery('');
+                      }}
+                      className={`flex w-full items-center justify-between px-2 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-sky-500/15 font-bold text-sky-400'
+                          : 'hover:bg-[var(--bg-elevated)]'
+                      }`}
+                    >
+                      <span className="truncate">
+                        <span className="font-mono text-[11px] text-[var(--text-muted)] mr-1.5">
+                          #{v.idVen}
+                        </span>
+                        {displayName}
+                      </span>
+                      {selected && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-sky-400" />}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Cliente selecionado */}
@@ -655,6 +778,13 @@ export function CartPanel({
           )}
         </div>
 
+        {sellerBlockingReason && (
+          <div className="flex items-start gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-2.5 py-2 text-[11px] text-rose-300">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{sellerBlockingReason}</span>
+          </div>
+        )}
+
         {paymentBlockingReason && cart.itens.length > 0 && (
           <div className="flex items-start gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-300">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -707,6 +837,7 @@ export function CartPanel({
               submitting ||
               !cart.cliente ||
               cart.itens.length === 0 ||
+              Boolean(sellerBlockingReason) ||
               Boolean(paymentBlockingReason) ||
               (hasExcessDiscount && !cart.gerenteAprovador)
             }

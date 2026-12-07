@@ -206,24 +206,44 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         return list;
     }
 
-    public async Task<IReadOnlyList<VendedorDto>> GetVendedoresAsync(CancellationToken ct)
+    public async Task<IReadOnlyList<VendedorDto>> GetVendedoresAsync(CancellationToken ct, string? search = null)
     {
         var (conn, tx) = await OpenReadOnlyAsync(ct);
         await using var _c = conn;
         await using var _t = tx;
 
+        var q = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
+        var qLike = q is null ? null : $"%{q}%";
+
         const string sql = """
-            SELECT id_pes, COALESCE(razao, ''), fantasia, email
-              FROM public.fn_pes
-             WHERE vendedor = 'SIM'
-             ORDER BY razao
+            SELECT p.id_pes, COALESCE(p.razao, ''), p.fantasia, p.email
+              FROM public.fn_pes p
+             WHERE COALESCE(p.id_tipo_situacao, 4) = 4
+               AND (
+                    COALESCE(UPPER(p.vendedor), 'NAO') = 'SIM'
+                    OR EXISTS (
+                        SELECT 1
+                          FROM public.fn_pes_tipo pt
+                         WHERE pt.id_pes = p.id_pes
+                           AND pt.tipo = 'VEN'
+                    )
+               )
+               AND (
+                    @q IS NULL
+                    OR p.id_pes::text = @q
+                    OR p.razao ILIKE @qLike
+                    OR COALESCE(p.fantasia, '') ILIKE @qLike
+               )
+             ORDER BY p.razao
              LIMIT 200;
             """;
 
         var list = new List<VendedorDto>();
         await using (var cmd = new NpgsqlCommand(sql, conn, tx))
-        await using (var r = await cmd.ExecuteReaderAsync(ct))
         {
+            AddNullableText(cmd, "@q", q);
+            AddNullableText(cmd, "@qLike", qLike);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct))
             {
                 list.Add(new VendedorDto(
@@ -267,7 +287,20 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             string venNome = fallbackVendedorNome;
             if (idVen > 0)
             {
-                const string venSql = "SELECT COALESCE(NULLIF(TRIM(fantasia), ''), razao) FROM public.fn_pes WHERE id_pes = @idVen AND vendedor = 'SIM' LIMIT 1;";
+                const string venSql = """
+                    SELECT COALESCE(NULLIF(TRIM(p.fantasia), ''), p.razao)
+                      FROM public.fn_pes p
+                     WHERE p.id_pes = @idVen
+                       AND COALESCE(p.id_tipo_situacao, 4) = 4
+                       AND (
+                            COALESCE(UPPER(p.vendedor), 'NAO') = 'SIM'
+                            OR EXISTS (
+                                SELECT 1 FROM public.fn_pes_tipo pt
+                                 WHERE pt.id_pes = p.id_pes AND pt.tipo = 'VEN'
+                            )
+                       )
+                     LIMIT 1;
+                    """;
                 await using var cmd = new NpgsqlCommand(venSql, conn, tx);
                 cmd.Parameters.AddWithValue("@idVen", idVen);
                 var val = await cmd.ExecuteScalarAsync(ct) as string;
@@ -1498,36 +1531,59 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             await using var _c = conn;
             await using var _t = tx;
 
-            // Validação obrigatória do vínculo real do vendedor no Nereus (sem fallback para 3771/BALCAO)
+            // Validação estrita da modalidade nativa (sem conversão silenciosa para PRE)
+            var modalidadeValida = DataSnapProtocolMapper.TryResolveNativeOrderType(req.Tipo, out var nativeTipoReq, out var tipoErr);
+            if (!modalidadeValida)
+            {
+                issues.Add(new OrderValidationIssueDto("ERROR", "INVALID_ORDER_TYPE",
+                    tipoErr ?? $"Modalidade de pedido '{req.Tipo}' inválida. Utilize DAV, PRE, OS (DAV-OS) ou ORC."));
+            }
+
+            // Validação obrigatória do vínculo real do vendedor ativo no Nereus (sem fallback para 1 ou 3771/BALCAO)
             if (!req.SalvarComoRascunho && idVenOrder.HasValue)
             {
                 if (idVenOrder.Value <= 0)
                 {
                     issues.Add(new OrderValidationIssueDto("ERROR", "SELLER_LINK_REQUIRED",
-                        "Usuário autenticado sem vendedor vinculado no Nereus. Vincule um vendedor válido em Usuários antes de finalizar a venda."));
+                        "Selecione um vendedor ativo do Nereus antes de finalizar a venda."));
                 }
                 else
                 {
                     const string sellerSql = """
-                        SELECT 1
+                        SELECT COALESCE(p.id_tipo_situacao, 4) AS sit,
+                               (
+                                   COALESCE(UPPER(p.vendedor), 'NAO') = 'SIM'
+                                   OR EXISTS (
+                                       SELECT 1 FROM public.fn_pes_tipo pt
+                                        WHERE pt.id_pes = p.id_pes AND pt.tipo = 'VEN'
+                                   )
+                               ) AS is_ven
                           FROM public.fn_pes p
                          WHERE p.id_pes = @idVen
-                           AND (
-                                COALESCE(UPPER(p.vendedor), 'NAO') = 'SIM'
-                                OR EXISTS (
-                                    SELECT 1 FROM public.fn_pes_tipo pt
-                                     WHERE pt.id_pes = p.id_pes AND pt.tipo = 'VEN'
-                                )
-                           )
                          LIMIT 1;
                         """;
                     await using var sellerCmd = new NpgsqlCommand(sellerSql, conn, tx);
                     sellerCmd.Parameters.AddWithValue("@idVen", idVenOrder.Value);
-                    var sellerExists = await sellerCmd.ExecuteScalarAsync(ct);
-                    if (sellerExists is null or DBNull)
+                    await using var sr = await sellerCmd.ExecuteReaderAsync(ct);
+                    if (!await sr.ReadAsync(ct))
                     {
                         issues.Add(new OrderValidationIssueDto("ERROR", "SELLER_LINK_REQUIRED",
-                            $"O vendedor vinculado ao usuário (#{idVenOrder.Value}) não possui cadastro ativo de vendedor no Nereus. Regularize o vínculo em Usuários antes de finalizar a venda."));
+                            $"O vendedor selecionado (#{idVenOrder.Value}) não foi encontrado no cadastro de pessoas do Nereus."));
+                    }
+                    else
+                    {
+                        var sit = sr.GetInt64(0);
+                        var isVen = !sr.IsDBNull(1) && sr.GetBoolean(1);
+                        if (!isVen)
+                        {
+                            issues.Add(new OrderValidationIssueDto("ERROR", "SELLER_LINK_REQUIRED",
+                                $"A pessoa selecionada (#{idVenOrder.Value}) não está classificada como vendedor no Nereus. Selecione um vendedor ativo válido."));
+                        }
+                        else if (sit != 4)
+                        {
+                            issues.Add(new OrderValidationIssueDto("ERROR", "SELLER_INACTIVE",
+                                $"O vendedor selecionado (#{idVenOrder.Value}) está inativo no Nereus. Selecione um vendedor ativo antes de finalizar a venda."));
+                        }
                     }
                 }
             }
@@ -1743,8 +1799,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
 
             // Validação de elegibilidade fiscal (NF-e / NFC-e) conforme parâmetros do Nereus
             var docDigits = new string((!string.IsNullOrWhiteSpace(cliCnpj) ? cliCnpj : cliCpf ?? string.Empty).Where(char.IsDigit).ToArray());
-            var nativeTipoReq = DataSnapProtocolMapper.ResolveNativeOrderType(req.Tipo);
-            if (!req.SalvarComoRascunho && !string.Equals(nativeTipoReq, "ORC", StringComparison.OrdinalIgnoreCase))
+            if (!req.SalvarComoRascunho && modalidadeValida && !string.Equals(nativeTipoReq, "ORC", StringComparison.OrdinalIgnoreCase))
             {
                 if (nfcMaxSemIdentificacao > 0m && totalLiquido > nfcMaxSemIdentificacao && docDigits.Length == 0)
                 {
@@ -1955,7 +2010,8 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         long idEmp,
         string operationUuid,
         string? candidateErpPedidoId,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? expectedNativeTipo = null)
     {
         try
         {
@@ -1967,7 +2023,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 SELECT vp.id_pedido,
                        vp.nro_pedido,
                        vp.status,
-                       COALESCE(vp.tipo, 'PRE'),
+                       COALESCE(NULLIF(TRIM(vp.tipo), ''), ''),
                        vp.situacao,
                        COALESCE(vp.cnc, 'NAO'),
                        COALESCE(vp.vr_total, 0),
@@ -2001,7 +2057,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 var idPedido = r.GetString(0);
                 var nro = r.IsDBNull(1) ? null : r.GetString(1);
                 var st = r.IsDBNull(2) ? null : r.GetString(2);
-                var tipo = r.IsDBNull(3) ? "PRE" : r.GetString(3);
+                var tipo = r.IsDBNull(3) ? "" : r.GetString(3).Trim();
                 var situacao = r.IsDBNull(4) ? null : r.GetString(4);
                 var cnc = r.IsDBNull(5) ? "NAO" : r.GetString(5);
                 var headerTotal = r.GetDecimal(6);
@@ -2026,11 +2082,13 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     && !string.Equals(st, "CANCELADO", StringComparison.OrdinalIgnoreCase)
                     && (string.Equals(situacao, "PROCESSADO", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(situacao, "PRONTO", StringComparison.OrdinalIgnoreCase));
+                var tipoCompativel = string.IsNullOrWhiteSpace(expectedNativeTipo)
+                    || string.Equals(tipo, expectedNativeTipo.Trim(), StringComparison.OrdinalIgnoreCase);
 
                 await r.CloseAsync();
                 await tx.CommitAsync(ct);
                 return new ErpOrderConfirmation(
-                    ConfirmedInErp: !semNumeracao && !pendenciaFin && qtdItens > 0 && totaisConciliados && vinculoComercialValido && situacaoCompativel,
+                    ConfirmedInErp: !semNumeracao && !pendenciaFin && qtdItens > 0 && totaisConciliados && vinculoComercialValido && situacaoCompativel && tipoCompativel,
                     ErpPedidoId: idPedido,
                     NroPedido: nro,
                     ErpStatus: st,
@@ -2049,7 +2107,9 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     Cnc: cnc,
                     TotaisConciliados: totaisConciliados,
                     VinculoComercialValido: vinculoComercialValido,
-                    SituacaoCompativel: situacaoCompativel);
+                    SituacaoCompativel: situacaoCompativel,
+                    ErpTipo: tipo,
+                    TipoCompativel: tipoCompativel);
             }
 
             await r.CloseAsync();

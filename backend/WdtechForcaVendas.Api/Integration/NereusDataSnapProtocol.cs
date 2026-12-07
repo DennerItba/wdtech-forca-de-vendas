@@ -173,7 +173,9 @@ public sealed record ErpOrderConfirmation(
     string? Cnc = null,
     bool TotaisConciliados = true,
     bool VinculoComercialValido = true,
-    bool SituacaoCompativel = true);
+    bool SituacaoCompativel = true,
+    string? ErpTipo = null,
+    bool TipoCompativel = true);
 
 public interface IErpOrderConfirmationLookup
 {
@@ -181,7 +183,8 @@ public interface IErpOrderConfirmationLookup
         long idEmp,
         string operationUuid,
         string? candidateErpPedidoId,
-        CancellationToken ct);
+        CancellationToken ct,
+        string? expectedNativeTipo = null);
 
     Task<long?> GetPgtoAgendaIdAsync(long? idPdv, long idPgto, CancellationToken ct) => Task.FromResult<long?>(null);
     Task<long?> GetPdvPgtoIdAsync(long? idPdv, long idPgto, CancellationToken ct) => Task.FromResult<long?>(null);
@@ -201,19 +204,45 @@ public static class DataSnapProtocolMapper
     public const string GenNroPedidoMethodName = "GenNroPedido";
 
     /// <summary>
-    /// Resolve o tipo nativo do pedido no Nereus (TB_SEQUENCIA.TABELA / VND_PEDIDO.TIPO).
-    /// Suporta PRE, DAV, ORC e DAV-OS.
+    /// Valida e resolve estritamente o tipo nativo do pedido no Nereus (TB_SEQUENCIA.TABELA / VND_PEDIDO.TIPO).
+    /// Suporta exclusivamente DAV, PRE, DAV-OS (OS) e ORC (ORCAMENTO).
+    /// NUNCA converte silenciosamente modalidades desconhecidas para PRE.
     /// </summary>
-    public static string ResolveNativeOrderType(string? tipo)
+    public static bool TryResolveNativeOrderType(string? tipo, out string nativeTipo, out string? error)
     {
         var norm = (tipo ?? string.Empty).Trim().ToUpperInvariant();
-        return norm switch
+        switch (norm)
         {
-            "ORCAMENTO" or "ORC" => "ORC",
-            "DAV" => "DAV",
-            "DAV-OS" or "OS" => "DAV-OS",
-            _ => "PRE"
-        };
+            case "DAV":
+                nativeTipo = "DAV";
+                error = null;
+                return true;
+            case "PRE":
+                nativeTipo = "PRE";
+                error = null;
+                return true;
+            case "DAV-OS":
+            case "OS":
+                nativeTipo = "DAV-OS";
+                error = null;
+                return true;
+            case "ORC":
+            case "ORCAMENTO":
+                nativeTipo = "ORC";
+                error = null;
+                return true;
+            default:
+                nativeTipo = string.Empty;
+                error = $"Modalidade de pedido inválida ('{tipo ?? string.Empty}'). Selecione DAV, PRE, OS (DAV-OS) ou ORC.";
+                return false;
+        }
+    }
+
+    public static string ResolveNativeOrderType(string? tipo)
+    {
+        if (TryResolveNativeOrderType(tipo, out var nativeTipo, out var err))
+            return nativeTipo;
+        throw new ArgumentException(err, nameof(tipo));
     }
 
     public static bool IsValidCommercialNumber(string? nroPedido)
@@ -278,19 +307,25 @@ public static class DataSnapProtocolMapper
         IReadOnlyDictionary<long, long>? prodDptoMap = null,
         IReadOnlyDictionary<long, long>? pgtoAgendaMap = null,
         string? nroPedido = null,
-        IReadOnlyDictionary<long, long>? pdvPgtoIdMap = null)
+        IReadOnlyDictionary<long, long>? pdvPgtoIdMap = null,
+        long? idOpeOverride = null)
     {
+        if (!TryResolveNativeOrderType(order.Tipo, out var nativeTipo, out var tipoErr))
+            throw new InvalidOperationException(tipoErr);
+
         var canonical = NereusOrderMapper.MapFromLocalOrder(order);
         var idPedidoUpper = order.OperationUuid.Trim().ToUpperInvariant();
         var pdvOrigemStr = idPdvOrigem.HasValue && idPdvOrigem.Value > 0 ? idPdvOrigem.Value.ToString(CultureInfo.InvariantCulture) : null;
         var pdvSelecionadoStr = idPdvSelecionado.HasValue && idPdvSelecionado.Value > 0 ? idPdvSelecionado.Value.ToString(CultureInfo.InvariantCulture) : null;
         var dtVendaBr = canonical.DtVenda.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
         var hrAtual = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-        var nativeTipo = ResolveNativeOrderType(order.Tipo);
         var isOrcamento = string.Equals(nativeTipo, "ORC", StringComparison.OrdinalIgnoreCase);
 
-        // Vendedor real vinculado ao usuário autenticado (sem fallback para 3771/BALCAO)
+        // Vendedor real (ID_VEN) e Operador (ID_OPE) resolvidos separadamente (sem fallback para 3771/BALCAO)
         var effectiveVen = canonical.IdVen;
+        var effectiveOpe = idOpeOverride.HasValue && idOpeOverride.Value > 0
+            ? idOpeOverride.Value
+            : (order.IdOpe.HasValue && order.IdOpe.Value > 0 ? order.IdOpe.Value : effectiveVen);
 
         var nullObj = new Dictionary<string, object?>
         {
@@ -435,7 +470,7 @@ public static class DataSnapProtocolMapper
             IdPdvSelecionado: pdvSelecionadoStr,
             IdCli: canonical.IdCli,
             AdcNome: order.ClienteNome,
-            IdOpe: effectiveVen,
+            IdOpe: effectiveOpe,
             IdVen: effectiveVen,
             IdPgto: normalizedPgtos.FirstOrDefault()?.IdPgto ?? canonical.Pagamentos.FirstOrDefault()?.IdPgto,
             Tipo: nativeTipo,

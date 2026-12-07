@@ -28,6 +28,7 @@ import type {
   SyncErrorLog,
   UpsertClientePayload,
   UserProfile,
+  VendedorOption,
   VisitaComercial,
 } from '@/types/api';
 
@@ -262,6 +263,9 @@ export const api = {
   },
 
   getPagamentos: () => apiFetch<FormaPagamento[]>('/api/pagamentos'),
+
+  getVendedores: (q?: string) =>
+    apiFetch<VendedorOption[]>(q ? `/api/vendedores?q=${encodeURIComponent(q)}` : '/api/vendedores'),
 
   getSaldoFlex: () => apiFetch<SaldoFlexStatus>('/api/catalogo/saldo-flex'),
 
