@@ -85,7 +85,7 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 SELECT
                     (SELECT COUNT(*) FROM public.cg_emp WHERE ativo = 'SIM'),
                     (SELECT COUNT(*) FROM public.fn_pes p WHERE EXISTS (SELECT 1 FROM public.fn_pes_tipo pt WHERE pt.id_pes = p.id_pes AND pt.tipo = 'CLI')),
-                    (SELECT COUNT(*) FROM public.fn_pes p WHERE p.id_tipo_situacao = 4 AND (p.dt_demissao IS NULL OR p.dt_demissao > CURRENT_DATE) AND (UPPER(p.vendedor) = 'SIM' OR EXISTS (SELECT 1 FROM public.fn_pes_tipo pt WHERE pt.id_pes = p.id_pes AND pt.tipo = 'VEN'))),
+                    (SELECT COUNT(*) FROM public.fn_pes p WHERE p.id_tipo_situacao = 4 AND (p.dt_demissao IS NULL OR p.dt_demissao > CURRENT_DATE) AND (UPPER(p.vendedor) = 'SIM' OR EXISTS (SELECT 1 FROM public.fn_pes_tipo pt WHERE pt.id_pes = p.id_pes AND pt.tipo = 'VEN')) AND EXISTS (SELECT 1 FROM public.seg_usr u WHERE u.id_pes = p.id_pes AND UPPER(COALESCE(u.ativo, 'NAO')) = 'SIM')),
                     (SELECT COUNT(*) FROM public.eq_prod_com WHERE id_emp = @idEmp),
                     (SELECT COUNT(*) FROM public.fn_pgto WHERE ativo = 'SIM'),
                     (SELECT COUNT(*) FROM public.vnd_pedido WHERE id_emp = @idEmp);
@@ -229,6 +229,12 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                            AND pt.tipo = 'VEN'
                     )
                )
+               AND EXISTS (
+                    SELECT 1
+                      FROM public.seg_usr u
+                     WHERE u.id_pes = p.id_pes
+                       AND UPPER(COALESCE(u.ativo, 'NAO')) = 'SIM'
+               )
                AND (
                     @q IS NULL
                     OR p.id_pes::text = @q
@@ -284,6 +290,12 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                                AND pt.tipo = 'VEN'
                         )
                    )
+                   AND EXISTS (
+                        SELECT 1
+                          FROM public.seg_usr u
+                         WHERE u.id_pes = p.id_pes
+                           AND UPPER(COALESCE(u.ativo, 'NAO')) = 'SIM'
+                   )
                  LIMIT 1;
                 """;
 
@@ -328,6 +340,10 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                             SELECT 1 FROM public.fn_pes_tipo pt
                              WHERE pt.id_pes = p.id_pes AND pt.tipo = 'VEN'
                         )
+                   )
+                   AND EXISTS (
+                        SELECT 1 FROM public.seg_usr u
+                         WHERE u.id_pes = p.id_pes AND UPPER(COALESCE(u.ativo, 'NAO')) = 'SIM'
                    )
                  LIMIT 1;
                 """;
@@ -385,6 +401,10 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                                 SELECT 1 FROM public.fn_pes_tipo pt
                                  WHERE pt.id_pes = p.id_pes AND pt.tipo = 'VEN'
                             )
+                       )
+                       AND EXISTS (
+                            SELECT 1 FROM public.seg_usr u
+                             WHERE u.id_pes = p.id_pes AND UPPER(COALESCE(u.ativo, 'NAO')) = 'SIM'
                        )
                      LIMIT 1;
                     """;
@@ -1666,7 +1686,11 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                                        SELECT 1 FROM public.fn_pes_tipo pt
                                         WHERE pt.id_pes = p.id_pes AND pt.tipo = 'VEN'
                                    )
-                               ) AS is_ven
+                               ) AS is_ven,
+                               EXISTS (
+                                   SELECT 1 FROM public.seg_usr u
+                                    WHERE u.id_pes = p.id_pes AND UPPER(COALESCE(u.ativo, 'NAO')) = 'SIM'
+                               ) AS usuario_ativo
                           FROM public.fn_pes p
                          WHERE p.id_pes = @idVen
                          LIMIT 1;
@@ -1684,12 +1708,13 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                         var sit = sr.GetInt64(0);
                         var demitido = !sr.IsDBNull(1) && sr.GetBoolean(1);
                         var isVen = !sr.IsDBNull(2) && sr.GetBoolean(2);
+                        var usuarioAtivo = !sr.IsDBNull(3) && sr.GetBoolean(3);
                         if (!isVen)
                         {
                             issues.Add(new OrderValidationIssueDto("ERROR", "SELLER_LINK_REQUIRED",
                                 $"A pessoa selecionada (#{idVenOrder.Value}) não está classificada como vendedor no Nereus. Selecione um vendedor ativo válido."));
                         }
-                        else if (sit != 4 || demitido)
+                        else if (sit != 4 || demitido || !usuarioAtivo)
                         {
                             issues.Add(new OrderValidationIssueDto("ERROR", "SELLER_INACTIVE",
                                 $"O vendedor selecionado (#{idVenOrder.Value}) está inativo no Nereus. Selecione um vendedor ativo antes de finalizar a venda."));
@@ -1707,6 +1732,10 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                      WHERE p.id_pes = @idOpe
                        AND p.id_tipo_situacao = 4
                        AND (p.dt_demissao IS NULL OR p.dt_demissao > CURRENT_DATE)
+                       AND EXISTS (
+                            SELECT 1 FROM public.seg_usr u
+                             WHERE u.id_pes = p.id_pes AND UPPER(COALESCE(u.ativo, 'NAO')) = 'SIM'
+                       )
                      LIMIT 1;
                     """;
                 await using var opeCmd = new NpgsqlCommand(opeSql, conn, tx);
