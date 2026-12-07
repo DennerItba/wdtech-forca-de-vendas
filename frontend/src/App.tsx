@@ -97,6 +97,10 @@ export default function App() {
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [selectingClient, setSelectingClient] = useState(false);
+  const [confirmedSeller, setConfirmedSeller] = useState<number | null>(null);
+  const [sellerSearch, setSellerSearch] = useState('');
+  const [cartReady, setCartReady] = useState(false);
+  const [companyCache, setCompanyCache] = useState('');
 
   useEffect(() => {
     const t = setTimeout(() => setShowSplash(false), 600);
@@ -145,19 +149,30 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     setOfflineUserScope(user?.idEmp, user?.idVen, user?.id);
+    setConfirmedSeller(null);
+    setSellerSearch('');
+    setCartReady(false);
+    setCompanyCache('');
+    setOfflineVendedores([]);
     if (!user) return;
-    loadCartFromIdb()
-      .then((saved) => {
-        if (saved && saved.operationUuid) {
-          const strictTipo = resolveStrictOrderType(saved.tipo);
-          setCart({ ...saved, tipo: strictTipo ?? (saved.tipo as NativeOrderType) });
-        } else {
-          setCart(createEmptyCart());
-        }
-      })
-      .catch(() => {});
+    try { setCompanyCache(localStorage.getItem('wdtech:company:' + user.idEmp + ':' + user.id) || ''); } catch {}
+    loadCartFromIdb().then(saved => {
+      if (cancelled) return;
+      if (saved && saved.operationUuid) {
+        const strictTipo = resolveStrictOrderType(saved.tipo);
+        setCart({ ...saved, tipo: strictTipo ?? (saved.tipo as NativeOrderType) });
+      } else {
+        setCart(createEmptyCart());
+      }
+      setCartReady(true);
+    }).catch(() => {
+      if (!cancelled) showToast('Não foi possível carregar o pedido salvo. Reabra o aplicativo.');
+    });
+    return () => { cancelled = true; };
   }, [user]);
+
 
   const updateCart = (updater: (prev: CartState) => CartState) => {
     setCart((prev) => {
@@ -173,11 +188,21 @@ export default function App() {
   };
 
   const contextoQuery = useQuery({
-    queryKey: ['contexto-comercial', user?.id],
+    queryKey: ['contexto-comercial', user?.id, user?.idEmp],
     queryFn: api.getContextoComercial,
     enabled: !!user && isOnline,
     staleTime: 5 * 60_000,
   });
+
+  useEffect(() => {
+    const ctx = contextoQuery.data;
+    if (!user || !ctx || ctx.idEmp !== user.idEmp) return;
+    const name = ctx.empresaFantasia?.trim() || ctx.empresaRazao?.trim();
+    if (name) {
+      setCompanyCache(name);
+      try { localStorage.setItem('wdtech:company:' + user.idEmp + ':' + user.id, name); } catch {}
+    }
+  }, [user, contextoQuery.data]);
 
   const pgtosQuery = useQuery({
     queryKey: ['pagamentos'],
@@ -196,7 +221,7 @@ export default function App() {
   }, [pgtosQuery.isError, isOnline]);
 
   const vendedoresQuery = useQuery({
-    queryKey: ['vendedores', user?.id],
+    queryKey: ['vendedores', user?.id, user?.idEmp],
     queryFn: async () => {
       const list = await api.getVendedores();
       cacheCatalogSnapshot('vendedores', list).catch(() => {});
@@ -213,39 +238,15 @@ export default function App() {
     }
   }, [vendedoresQuery.isError, isOnline]);
 
-  const vendedores = vendedoresQuery.data ?? offlineVendedores;
-
-  // Identifica automaticamente o vendedor vinculado ao usuário APENAS se for vendedor ativo real em public.fn_pes
-  useEffect(() => {
-    if (!user || vendedores.length === 0) return;
-    setCart((prev) => {
-      if (prev.vendedor) {
-        const activeMatch = vendedores.find((v) => v.idVen === prev.vendedor!.idVen);
-        if (activeMatch) {
-          const cleanName = activeMatch.nome.trim();
-          if (prev.vendedor.nome === cleanName) return prev;
-          const updated: CartState = { ...prev, vendedor: { idVen: activeMatch.idVen, nome: cleanName } };
-          saveCartToIdb(updated).catch(() => {});
-          return updated;
-        }
-      }
-      const linked = user.idVen > 0 ? vendedores.find((v) => v.idVen === user.idVen) : undefined;
-      if (linked) {
-        const next: CartState = {
-          ...prev,
-          vendedor: { idVen: linked.idVen, nome: linked.nome.trim() },
-        };
-        saveCartToIdb(next).catch(() => {});
-        return next;
-      }
-      if (prev.vendedor) {
-        const cleared: CartState = { ...prev, vendedor: null };
-        saveCartToIdb(cleared).catch(() => {});
-        return cleared;
-      }
-      return prev;
-    });
-  }, [user, vendedores]);
+  const canChooseSeller = user?.role === 'Admin' || user?.role === 'Gerente';
+  // A API é a fonte de elegibilidade; um vendedor comum só pode confirmar o próprio vínculo.
+  const vendedores = (isOnline ? (vendedoresQuery.isSuccess ? vendedoresQuery.data ?? [] : []) : offlineVendedores)
+    .filter(v => canChooseSeller || v.idVen === user?.idVen);
+  const sellerOptions = vendedores.filter(v => v.nome.toLowerCase().includes(sellerSearch.trim().toLowerCase()))
+    .slice().sort((a,b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  const sessionSeller = vendedores.find(v => v.idVen === confirmedSeller);
+  const draftHasContent = !!cart.cliente || cart.itens.length > 0 || (cart.pagamentos?.length ?? 0) > 0;
+  const sellerConfirmed = !!sessionSeller && cartReady && cart.vendedor?.idVen === sessionSeller.idVen;
 
   const pagamentos = pgtosQuery.data ?? offlinePgtos;
 
@@ -295,7 +296,8 @@ export default function App() {
   };
 
   const handleEditOrder = (order: LocalOrder) => {
-    const matchedVen = vendedores.find((v) => v.idVen === order.idVen);
+    if (!sessionSeller || order.idVen !== sessionSeller.idVen) { showToast('Este pedido pertence a outro vendedor. Preserve o pedido e acesse com o vendedor responsável.'); return; }
+    const matchedVen = sessionSeller;
     updateCart(() => ({
       operationUuid: order.operationUuid,
       vendedor: matchedVen
@@ -336,6 +338,7 @@ export default function App() {
 
   const handleSubmitOrder = async (asDraft: boolean) => {
     if (!user || !cart.cliente || cart.itens.length === 0) return;
+    if (!sellerConfirmed) { showToast('Confirme um vendedor autorizado antes de enviar.'); return; }
     const exactTipo = resolveStrictOrderType(cart.tipo);
     if (!exactTipo) {
       showToast(`Modalidade de pedido "${cart.tipo || 'vazia'}" inválida. Selecione DAV, PRE, OS ou ORC.`);
@@ -478,12 +481,12 @@ export default function App() {
 
   const isPrivileged = user.role === 'Admin' || user.role === 'Gerente';
   const ctx = contextoQuery.data;
-  const empresaNome = ctx?.empresaFantasia ?? '';
-  const vendedorNome = ctx?.vendedorNome ?? user.nome;
+  const empresaNome = (ctx?.idEmp === user.idEmp ? (ctx.empresaFantasia?.trim() || ctx.empresaRazao?.trim()) : '') || companyCache;
+  const vendedorNome = sessionSeller?.nome.trim() || user.nome;
 
   const handleDuplicateErpOrder = (detail: ErpPedidoDetalhe) => {
     const cab = detail.cabecalho;
-    const matchedVen = vendedores.find((v) => v.idVen === cab.idVen);
+    const matchedVen = sessionSeller;
     const duplicated: CartState = {
       operationUuid: generateUuid(),
       vendedor: matchedVen
@@ -533,6 +536,33 @@ export default function App() {
   ];
   const activeMenu = ['novo-pedido', 'carrinho', 'meus-pedidos'].includes(tab) ? 'meus-pedidos' : tab;
 
+  if ((!sellerConfirmed || !empresaNome) && !(isPrivileged && tab === 'admin-area')) {
+    return <main className="mx-auto flex min-h-screen w-full max-w-md flex-col justify-center gap-4 p-5">
+      <div className="flex justify-center"><BrandLogo size="xs" priority /></div>
+      <h1 className="text-lg font-semibold">Identificação do vendedor</h1>
+      <p className="text-xs text-[var(--text-muted)]">Empresa: {empresaNome || 'Aguardando identificação da empresa'}</p>
+      <input aria-label="Pesquisar vendedor" className="h-10 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-sm" placeholder="Pesquisar pelo nome" value={sellerSearch} onChange={e => setSellerSearch(e.target.value)} />
+      <div className="max-h-[45vh] divide-y divide-[var(--border-subtle)] overflow-y-auto border-y border-[var(--border-subtle)]">
+        {sellerOptions.map(v => {
+          const incompatible = draftHasContent && cart.vendedor != null && cart.vendedor.idVen !== v.idVen;
+          return <button type="button" key={v.idVen} disabled={!cartReady || !empresaNome || incompatible} onClick={() => {
+            updateCart(prev => ({ ...prev, vendedor: { idVen: v.idVen, nome: v.nome.trim() } }));
+            setConfirmedSeller(v.idVen);
+            setTab('meus-pedidos');
+          }} className="block min-h-11 w-full px-2 py-3 text-left text-sm hover:bg-[var(--bg-elevated)] disabled:opacity-40">{v.nome.trim()}</button>;
+        })}
+      </div>
+      {!cartReady && <p className="text-sm">Carregando pedido salvo...</p>}
+      {isOnline && vendedoresQuery.isPending && <p className="text-sm">Consultando vendedores...</p>}
+      {isOnline && vendedoresQuery.isError && <Button variant="secondary" onClick={() => { void vendedoresQuery.refetch(); void contextoQuery.refetch(); }}>Tentar novamente</Button>}
+      {sellerOptions.length === 0 && !vendedoresQuery.isPending && <p className="text-sm">Nenhum vendedor autorizado disponível. Verifique o vínculo no Nereus.</p>}
+      {!isOnline && <p className="text-xs text-[var(--text-muted)]">Offline: usando a última carga de vendedores. A situação será revalidada ao conectar.</p>}
+      {draftHasContent && cart.vendedor && <p className="text-xs text-[var(--text-muted)]">Pedido salvo de {cart.vendedor.nome}. Confirme o mesmo vendedor para preservá-lo.</p>}
+      {isPrivileged && <Button variant="secondary" onClick={() => setTab('admin-area')}>Configurações administrativas</Button>}
+      <Button variant="secondary" onClick={() => { clearSession(); setUser(null); setTab('meus-pedidos'); }}>Sair</Button>
+    </main>;
+  }
+
   return (
     <div className="flex min-h-screen flex-col bg-[var(--bg-primary)]">
       {/* Cabeçalho Compacto Permanente */}
@@ -548,7 +578,11 @@ export default function App() {
         </button>
 
         {/* Direita: Somente Online/Offline e Ícone do Perfil */}
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="min-w-0 max-w-[40vw] text-right leading-tight sm:max-w-[260px]">
+            <p className="truncate text-[11px] font-medium" title={empresaNome}>{empresaNome}</p>
+            <p className="truncate text-[10px] text-[#E8EDF5]/70" title={vendedorNome}>{sessionSeller ? vendedorNome : 'Vendedor não selecionado'}</p>
+          </div>
 
           {installPrompt && (
             <Button
@@ -755,7 +789,7 @@ export default function App() {
           {tab === 'sincronizacao' && (
             <SincronizacaoPage
               isOnline={isOnline}
-              vendedorNome={contextoQuery.data?.vendedorNome ?? user.nome}
+              vendedorNome={vendedorNome}
               onEditOrder={handleEditOrder}
             />
           )}
