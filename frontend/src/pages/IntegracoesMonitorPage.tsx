@@ -18,19 +18,8 @@ import {
 import { Badge, Button, Card } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 
-const OUTCOME_TONE: Record<string, 'emerald' | 'amber' | 'rose' | 'blue' | 'slate'> = {
-  CONFIRMED: 'emerald',
-  DUPLICATE_RECONCILED: 'blue',
-  BLOCKED_SAFETY: 'amber',
-  TIMEOUT: 'rose',
-  REJECTED_BUSINESS: 'rose',
-  REJECTED_PROTOCOL: 'rose',
-  ERROR_TRANSPORT: 'rose',
-};
-
 export function IntegracoesMonitorPage() {
   const qc = useQueryClient();
-  const [outcomeFilter, setOutcomeFilter] = useState<string>('ALL');
   const [reprocessing, setReprocessing] = useState(false);
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
 
@@ -46,12 +35,6 @@ export function IntegracoesMonitorPage() {
     refetchInterval: 15_000,
   });
 
-  const attemptsQuery = useQuery({
-    queryKey: ['admin-integration-attempts'],
-    queryFn: () => api.getIntegrationAttempts(100),
-    refetchInterval: 15_000,
-  });
-
   const handleReprocessAll = async () => {
     setReprocessing(true);
     setBannerMsg(null);
@@ -59,7 +42,6 @@ export function IntegracoesMonitorPage() {
       const res = await api.reprocessPendingIntegrations();
       setBannerMsg(res.message);
       await qc.invalidateQueries({ queryKey: ['admin-integration-summary'] });
-      await qc.invalidateQueries({ queryKey: ['admin-integration-attempts'] });
       await qc.invalidateQueries({ queryKey: ['local-orders'] });
     } catch (err) {
       setBannerMsg(err instanceof Error ? err.message : 'Falha ao acionar reprocessamento.');
@@ -70,9 +52,6 @@ export function IntegracoesMonitorPage() {
 
   const p = panelQuery.data;
   const s = summaryQuery.data;
-  const attempts = (attemptsQuery.data ?? []).filter(
-    (a) => outcomeFilter === 'ALL' || a.outcome === outcomeFilter
-  );
 
   return (
     <div className="space-y-5 animate-fade-in">
@@ -208,72 +187,6 @@ export function IntegracoesMonitorPage() {
         </div>
       )}
 
-      {/* Tabela de Tentativas de Integração */}
-      <Card className="p-4">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-bold">Histórico de Tentativas de Integração</h3>
-            <p className="text-xs text-[var(--text-muted)]">
-              Rastreabilidade completa por UUID, latência, código HTTP, identificador ERP e motivo.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {['ALL', 'BLOCKED_SAFETY', 'CONFIRMED', 'DUPLICATE_RECONCILED', 'TIMEOUT', 'REJECTED_BUSINESS'].map(
-              (f) => (
-                <Button
-                  key={f}
-                  size="sm"
-                  variant={outcomeFilter === f ? 'primary' : 'secondary'}
-                  onClick={() => setOutcomeFilter(f)}
-                >
-                  {f === 'ALL' ? 'Todos' : f}
-                </Button>
-              )
-            )}
-          </div>
-        </div>
-
-        {attempts.length === 0 ? (
-          <p className="py-10 text-center text-xs text-[var(--text-muted)]">
-            Nenhuma tentativa de integração registrada para o filtro atual.
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-[var(--border-subtle)] text-[11px] uppercase text-[var(--text-muted)]">
-                <tr>
-                  <th className="py-2 pr-3">Data/Hora</th>
-                  <th className="py-2 pr-3">UUID</th>
-                  <th className="py-2 pr-3">Resultado</th>
-                  <th className="py-2 pr-3">Código</th>
-                  <th className="py-2 pr-3">HTTP / Latência</th>
-                  <th className="py-2 pr-3">ID ERP</th>
-                  <th className="py-2">Mensagem</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-subtle)]">
-                {attempts.map((a) => (
-                  <tr key={a.id} className="hover:bg-[var(--bg-elevated)]/30">
-                    <td className="py-2.5 pr-3 whitespace-nowrap text-[var(--text-muted)]">
-                      {new Date(a.attemptedAtUtc).toLocaleString('pt-BR')}
-                    </td>
-                    <td className="py-2.5 pr-3 font-mono">{a.operationUuid.slice(0, 8)}</td>
-                    <td className="py-2.5 pr-3">
-                      <Badge tone={OUTCOME_TONE[a.outcome] ?? 'slate'}>{a.outcome}</Badge>
-                    </td>
-                    <td className="py-2.5 pr-3 font-mono font-semibold">{a.code}</td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap text-[var(--text-muted)]">
-                      {a.httpStatusCode ?? '-'} • {a.durationMs}ms ({a.attemptsMade}x)
-                    </td>
-                    <td className="py-2.5 pr-3 font-mono text-emerald-400">{a.erpPedidoId ?? '—'}</td>
-                    <td className="py-2.5 text-[var(--text-muted)] max-w-md">{a.message}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
     </div>
   );
 }
