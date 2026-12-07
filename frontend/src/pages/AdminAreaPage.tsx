@@ -20,7 +20,7 @@ export function AdminAreaPage() {
             <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#00C8FF]">
               Área Administrativa Restrita
             </p>
-            <h2 className="text-base font-bold">Configurações Técnicas, ANSG, Auditoria e Monitor Nereus</h2>
+            <h2 className="text-base font-bold">Configurações do Sistema, ANSG e Monitor Nereus</h2>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -34,7 +34,7 @@ export function AdminAreaPage() {
             }`}
           >
             <Database className="h-3.5 w-3.5" />
-            Config. ANSG & Auditoria
+            Configurações ANSG
           </button>
           <button
             type="button"

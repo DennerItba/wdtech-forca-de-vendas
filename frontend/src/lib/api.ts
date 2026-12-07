@@ -1,7 +1,6 @@
 import type {
   AdminErpConfigView,
   AdminSystemPanel,
-  AuditLog,
   CategoriaProduto,
   Cliente,
   ClienteCadastro,
@@ -387,8 +386,6 @@ export const api = {
       method: 'POST',
       body: body ? JSON.stringify(body) : undefined,
     }),
-
-  getAuditLogs: () => apiFetch<AuditLog[]>('/api/admin/auditoria?limit=50'),
 
   getAdminPanel: () => apiFetch<AdminSystemPanel>('/api/admin/painel'),
 

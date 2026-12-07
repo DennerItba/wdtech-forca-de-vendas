@@ -6,7 +6,6 @@ import {
   Database,
   Monitor,
   Save,
-  Shield,
   ShieldAlert,
   Wifi,
 } from 'lucide-react';
@@ -49,12 +48,6 @@ export function AdminConfigPage() {
     retry: false,
   });
 
-  const auditQuery = useQuery({
-    queryKey: ['admin-audit'],
-    queryFn: api.getAuditLogs,
-    retry: false,
-  });
-
   useEffect(() => {
     if (cfgQuery.data) {
       setHost(cfgQuery.data.host);
@@ -90,7 +83,6 @@ export function AdminConfigPage() {
         text: 'Configuração do PostgreSQL ANSG, estação de origem e PDV salvos com criptografia AES-256-GCM no servidor local.',
       });
       cfgQuery.refetch();
-      auditQuery.refetch();
       qc.invalidateQueries({ queryKey: ['contexto-comercial'] });
       qc.invalidateQueries({ queryKey: ['pagamentos'] });
     } catch (err) {
@@ -399,33 +391,6 @@ export function AdminConfigPage() {
           )}
         </Card>
       </div>
-
-      {/* Trilha de Auditoria */}
-      <Card className="p-5">
-        <div className="mb-3 flex items-center gap-2">
-          <Shield className="h-4 w-4 text-sky-400" />
-          <h3 className="text-sm font-bold">Auditoria de Segurança e Operações</h3>
-        </div>
-        <div className="max-h-72 space-y-2 overflow-y-auto text-xs">
-          {(auditQuery.data ?? []).map((log) => (
-            <div
-              key={log.id}
-              className="flex flex-col justify-between gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 p-2.5 sm:flex-row sm:items-center"
-            >
-              <div>
-                <Badge tone="blue" className="mr-2">
-                  {log.action}
-                </Badge>
-                <span className="font-semibold">{log.username}</span>
-                <span className="text-[var(--text-muted)]"> ({log.role}) — {log.details}</span>
-              </div>
-              <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
-                {new Date(log.timestampUtc).toLocaleString('pt-BR')}
-              </span>
-            </div>
-          ))}
-        </div>
-      </Card>
     </div>
   );
 }

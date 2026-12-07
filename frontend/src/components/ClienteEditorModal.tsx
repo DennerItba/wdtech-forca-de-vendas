@@ -171,7 +171,7 @@ export function ClienteEditorModal({ idPes, onClose, onSaved }: ClienteEditorMod
               </h2>
               <p className="text-[11px] text-sky-200/80">
                 {isEdit
-                  ? 'Manutenção integrada ao ANSG com preservação das classificações existentes e auditoria.'
+                  ? 'Manutenção integrada ao Nereus com preservação das classificações existentes.'
                   : 'Cadastro integrado via rotina nativa Nereus (PRV_FN_PES.AdicionaPessoa).'}
               </p>
             </div>
