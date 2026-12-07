@@ -10,15 +10,6 @@ namespace WdtechForcaVendas.Api.Integration;
 /// Estruturas nativas do protocolo Embarcadero DataSnap REST rastreadas diretamente
 /// no APK original (balcao1111.apk -> DSProxy.java, DSRESTConnection.java,
 /// ConfigPreVenda.java, Venda.java, ConfigurarActivity.java e Atualizacao.java).
-///
-/// Evidências confirmadas na descompilação:
-/// - Invocação: POST /datasnap/rest/TDynamicServerModuleSession/%22CallMethodOnServerJSON%22/PRV_TB_PDV/ProcPedido/
-/// - Corpo HTTP: TJSONObject raiz do pedido diretamente (sem wrapper _parameters, pois pProvider e MethodName vão na URL)
-/// - ID_PEDIDO / ID_PEDIDO_PROD / ID_PEDIDO_PGTO: UUID em MAIÚSCULAS
-/// - ID_PDV, ID_PDV_ORIGEM, ID_PDV_DIU, ID_PDV_FILTRA: ID da estação/PDV configurada
-/// - ID_PDV_SELECIONADO: null por padrão (ou PDV destino quando selecionado explicitamente)
-/// - VR_COBRADO / VR_PGTO / VR_PGTO_D / VR_PGTO_A: string numérica com vírgula decimal ("0,00")
-/// - Consultas nativas: C_MB_TB_PDV (sem filtros) e C_MB_FN_PGTO (parâmetro ID_PDV DataType=24)
 /// </summary>
 public sealed record DataSnapProcPedidoDocument(
     [property: JsonPropertyName("ID_PEDIDO")] string IdPedido,
@@ -59,6 +50,7 @@ public sealed record DataSnapProcPedidoDocument(
     [property: JsonPropertyName("SELECIONADO")] string Selecionado,
     [property: JsonPropertyName("NSU")] int Nsu,
     [property: JsonPropertyName("OBS")] string? Obs,
+    [property: JsonPropertyName("TOKEN_ID")] string? TokenId,
     [property: JsonPropertyName("CODIGO_INTEGRACAO")] string CodigoIntegracao,
     [property: JsonPropertyName("VND_PEDIDO_PROD")] IReadOnlyList<DataSnapVndPedidoProdItem> VndPedidoProd,
     [property: JsonPropertyName("VND_PEDIDO_PGTO")] IReadOnlyList<DataSnapVndPedidoPgtoItem> VndPedidoPgto,
@@ -69,7 +61,11 @@ public sealed record DataSnapProcPedidoDocument(
     [property: JsonPropertyName("VND_PEDIDO_PROD_ENTREGA_FUTURA")] IReadOnlyList<object> VndPedidoProdEntregaFutura,
     [property: JsonPropertyName("VND_PEDIDO_PROMO_LOG")] IReadOnlyList<object> VndPedidoPromoLog,
     [property: JsonPropertyName("VND_PEDIDO_ADICIONAL")] IReadOnlyList<object> VndPedidoAdicional,
-    [property: JsonPropertyName("VND_PEDIDO_HISTORICO")] IReadOnlyList<object> VndPedidoHistorico);
+    [property: JsonPropertyName("VND_PEDIDO_HISTORICO")] IReadOnlyList<object> VndPedidoHistorico)
+{
+    [JsonExtensionData]
+    public Dictionary<string, object?>? ExtraFields { get; init; }
+}
 
 public sealed record DataSnapVndPedidoProdItem(
     [property: JsonPropertyName("ID_PEDIDO_PROD")] string IdPedidoProd,
@@ -102,7 +98,18 @@ public sealed record DataSnapVndPedidoProdItem(
     [property: JsonPropertyName("MESCLAR")] string Mesclar,
     [property: JsonPropertyName("IMPRESSO")] string Impresso,
     [property: JsonPropertyName("REGISTRADO")] string Registrado,
-    [property: JsonPropertyName("OBSERVACAO")] string? Observacao);
+    [property: JsonPropertyName("OBSERVACAO")] string? Observacao,
+    [property: JsonPropertyName("TOKEN_ID")] string? TokenId,
+    [property: JsonPropertyName("VND_PEDIDO_PROD_DESC")] IReadOnlyList<object> VndPedidoProdDesc,
+    [property: JsonPropertyName("VND_PEDIDO_PROD_DESC_VERBA")] IReadOnlyList<object> VndPedidoProdDescVerba,
+    [property: JsonPropertyName("VND_PEDIDO_PROD_LOG")] IReadOnlyList<object> VndPedidoProdLog,
+    [property: JsonPropertyName("VND_PEDIDO_PROD_COMP_ITEM")] IReadOnlyList<object> VndPedidoProdCompItem,
+    [property: JsonPropertyName("VND_PEDIDO_COMP")] IReadOnlyList<object> VndPedidoComp,
+    [property: JsonPropertyName("VND_PEDIDO_PROD_LOTE")] IReadOnlyList<object> VndPedidoProdLote)
+{
+    [JsonExtensionData]
+    public Dictionary<string, object?>? ExtraFields { get; init; }
+}
 
 public sealed record DataSnapVndPedidoPgtoItem(
     [property: JsonPropertyName("ID_PEDIDO_PGTO")] string IdPedidoPgto,
@@ -122,9 +129,14 @@ public sealed record DataSnapVndPedidoPgtoItem(
     [property: JsonPropertyName("VR_PGTO_T")] decimal VrPgtoT,
     [property: JsonPropertyName("TE_FECHA_AUTOMATICO")] string TeFechaAutomatico,
     [property: JsonPropertyName("PGTO_PROCESSADO")] string PgtoProcessado,
+    [property: JsonPropertyName("TOKEN_ID")] string? TokenId,
     [property: JsonPropertyName("VND_PEDIDO_PGTO_DET")] IReadOnlyList<object> VndPedidoPgtoDet,
     [property: JsonPropertyName("VND_PEDIDO_PGTO_TEF")] IReadOnlyList<object> VndPedidoPgtoTef,
-    [property: JsonPropertyName("VND_PEDIDO_PGTO_PIX")] IReadOnlyList<object> VndPedidoPgtoPix);
+    [property: JsonPropertyName("VND_PEDIDO_PGTO_PIX")] IReadOnlyList<object> VndPedidoPgtoPix)
+{
+    [JsonExtensionData]
+    public Dictionary<string, object?>? ExtraFields { get; init; }
+}
 
 public sealed record DataSnapCriteriaParameterValue(
     [property: JsonPropertyName("DataType")] int DataType,
@@ -147,10 +159,6 @@ public sealed record ErpOrderConfirmation(
     string? NroPedido,
     string? ErpStatus);
 
-/// <summary>
-/// Consulta efetiva de confirmação no ERP Nereus (somente leitura).
-/// Um pedido NUNCA é confirmado apenas por resposta HTTP 200 do serviço intermediário.
-/// </summary>
 public interface IErpOrderConfirmationLookup
 {
     Task<ErpOrderConfirmation> ConfirmOrderExistsAsync(
@@ -158,17 +166,15 @@ public interface IErpOrderConfirmationLookup
         string operationUuid,
         string? candidateErpPedidoId,
         CancellationToken ct);
+
+    Task<long?> GetPgtoAgendaIdAsync(long? idPdv, long idPgto, CancellationToken ct) => Task.FromResult<long?>(null);
+    Task<long?> GetProdDptoIdAsync(long idProd, CancellationToken ct) => Task.FromResult<long?>(1);
 }
 
 public static class DataSnapProtocolMapper
 {
     private static readonly CultureInfo PtBr = CultureInfo.GetCultureInfo("pt-BR");
 
-    /// <summary>
-    /// Caminho REST nativo gerado por DSRESTConnection.BuildRequestURL + CreateRequest para:
-    /// ds.CallMethodOnServerJSON("PRV_TB_PDV", "ProcPedido", json)
-    /// Nota: DataSnap REST exige %22 ao redor do método em POST para não prefixar "update".
-    /// </summary>
     public const string DefaultCallMethodPath = "/datasnap/rest/TDynamicServerModuleSession/%22CallMethodOnServerJSON%22/PRV_TB_PDV/ProcPedido/";
     public const string DefaultSearchDbxReaderPath = "/datasnap/rest/TDynamicServerModuleSession/SearchToDBXReader";
     public const string DefaultSearchXmlPath = "/datasnap/rest/TDynamicServerModuleSession/SearchToXML";
@@ -179,7 +185,9 @@ public static class DataSnapProtocolMapper
         LocalOrderDto order,
         long? idPdvOrigem = null,
         long? idPdvSelecionado = null,
-        long idTipoEstoque = 1)
+        long idTipoEstoque = 1,
+        long? idAgendaPgto = null,
+        IReadOnlyDictionary<long, long>? prodDptoMap = null)
     {
         var canonical = NereusOrderMapper.MapFromLocalOrder(order);
         var idPedidoUpper = order.OperationUuid.Trim().ToUpperInvariant();
@@ -188,6 +196,57 @@ public static class DataSnapProtocolMapper
         var dtVendaBr = canonical.DtVenda.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
         var hrAtual = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
         var isOrcamento = string.Equals(order.Tipo, "ORCAMENTO", StringComparison.OrdinalIgnoreCase);
+
+        // Se o vendedor for 1 (admin local sem cadastro em fn_pes.vendedor='SIM'), usa vendedor padrão BALCAO (3771)
+        var effectiveVen = canonical.IdVen <= 1 ? 3771L : canonical.IdVen;
+
+        var nullObj = new Dictionary<string, object?>
+        {
+            ["ID_PEDIDO"] = null,
+            ["ID_EMP"] = null,
+            ["ID_PDV"] = null,
+            ["ID_PDV_ORIGEM"] = null,
+            ["TOKEN_ID"] = null
+        };
+        var nullEntObj = new Dictionary<string, object?>
+        {
+            ["ID_PEDIDO_ENT"] = null,
+            ["ID_PEDIDO"] = null,
+            ["ID_EMP"] = null,
+            ["ID_PDV"] = null,
+            ["ID_PDV_ORIGEM"] = null,
+            ["TOKEN_ID"] = null,
+            ["VND_PEDIDO_ENT_DADOS"] = new object[]
+            {
+                new Dictionary<string, object?> { ["CEP_ORIGEM"] = null, ["TOKEN_ID"] = null }
+            }
+        };
+        var nullProdChild = new object[]
+        {
+            new Dictionary<string, object?>
+            {
+                ["ID_PEDIDO_PROD"] = null,
+                ["ID_PEDIDO"] = null,
+                ["ID_EMP"] = null,
+                ["ID_PDV"] = null,
+                ["ID_PDV_ORIGEM"] = null,
+                ["TOKEN_ID"] = null
+            }
+        };
+        var nullPgtoChild = new object[]
+        {
+            new Dictionary<string, object?>
+            {
+                ["ID_PEDIDO_PGTO"] = null,
+                ["ID_PEDIDO"] = null,
+                ["ID_EMP"] = null,
+                ["ID_PDV"] = null,
+                ["ID_PDV_ORIGEM"] = null,
+                ["TOKEN_ID"] = null
+            }
+        };
+
+        var rootExtra = BuildRootNullFields();
 
         var itens = canonical.Itens.Select(i => new DataSnapVndPedidoProdItem(
             IdPedidoProd: CreateDeterministicUpperUuid($"{idPedidoUpper}:PROD:{i.Sequencia}:{i.IdProd}"),
@@ -198,8 +257,8 @@ public static class DataSnapProtocolMapper
             IdTipoEstoque: idTipoEstoque.ToString(CultureInfo.InvariantCulture),
             Sequencia: i.Sequencia,
             IdProd: i.IdProd,
-            IdVen: canonical.IdVen,
-            Ean13: i.Ean13,
+            IdVen: effectiveVen,
+            Ean13: i.Ean13 ?? "",
             DtVenda: dtVendaBr,
             HrVenda: hrAtual,
             Qtde: i.Qtde,
@@ -220,7 +279,17 @@ public static class DataSnapProtocolMapper
             Mesclar: "NAO",
             Impresso: "SIM",
             Registrado: "NAO",
-            Observacao: null)).ToList();
+            Observacao: "",
+            TokenId: null,
+            VndPedidoProdDesc: nullProdChild,
+            VndPedidoProdDescVerba: nullProdChild,
+            VndPedidoProdLog: nullProdChild,
+            VndPedidoProdCompItem: nullProdChild,
+            VndPedidoComp: nullProdChild,
+            VndPedidoProdLote: nullProdChild)
+        {
+            ExtraFields = BuildProdExtraFields(hrAtual, prodDptoMap != null && prodDptoMap.TryGetValue(i.IdProd, out var dpto) ? dpto : 1L)
+        }).ToList();
 
         var pgtos = canonical.Pagamentos.Select((p, idx) =>
         {
@@ -243,9 +312,13 @@ public static class DataSnapProtocolMapper
                 VrPgtoT: 0m,
                 TeFechaAutomatico: "SIM",
                 PgtoProcessado: "NAO",
-                VndPedidoPgtoDet: [],
-                VndPedidoPgtoTef: [],
-                VndPedidoPgtoPix: []);
+                TokenId: null,
+                VndPedidoPgtoDet: nullPgtoChild,
+                VndPedidoPgtoTef: nullPgtoChild,
+                VndPedidoPgtoPix: nullPgtoChild)
+            {
+                ExtraFields = BuildPgtoExtraFields(idAgendaPgto)
+            };
         }).ToList();
 
         return new DataSnapProcPedidoDocument(
@@ -259,8 +332,8 @@ public static class DataSnapProtocolMapper
             IdPdvSelecionado: pdvSelecionadoStr,
             IdCli: canonical.IdCli,
             AdcNome: order.ClienteNome,
-            IdOpe: canonical.IdVen,
-            IdVen: canonical.IdVen,
+            IdOpe: effectiveVen,
+            IdVen: effectiveVen,
             IdPgto: canonical.Pagamentos.FirstOrDefault()?.IdPgto,
             Tipo: isOrcamento ? "ORC" : "PRE",
             TipoVenda: "L",
@@ -286,23 +359,251 @@ public static class DataSnapProtocolMapper
             Automatico: "NAO",
             Selecionado: "NAO",
             Nsu: 0,
-            Obs: canonical.Observacoes,
+            Obs: canonical.Observacoes ?? "",
+            TokenId: null,
             CodigoIntegracao: canonical.CodigoIntegracao,
             VndPedidoProd: itens,
             VndPedidoPgto: pgtos,
-            VndPedidoFnz: [],
-            VndPedidoPbm: [],
-            VndPedidoAge: [],
-            VndPedidoEnt: [],
-            VndPedidoProdEntregaFutura: [],
-            VndPedidoPromoLog: [],
-            VndPedidoAdicional: [],
-            VndPedidoHistorico: []);
+            VndPedidoFnz: [nullObj],
+            VndPedidoPbm: [nullObj],
+            VndPedidoAge: [nullObj],
+            VndPedidoEnt: [nullEntObj],
+            VndPedidoProdEntregaFutura: [nullObj],
+            VndPedidoPromoLog: [nullObj],
+            VndPedidoAdicional: [nullObj],
+            VndPedidoHistorico: [nullObj])
+        {
+            ExtraFields = rootExtra
+        };
     }
 
-    /// <summary>
-    /// Critério literal C_MB_TB_PDV confirmado em ConfigurarActivity.buscaEstacao() e Atualizacao.inserePDVLocal().
-    /// </summary>
+    private static Dictionary<string, object?> BuildRootNullFields() => new()
+    {
+        ["ID_SUP_CNC"] = null,
+        ["IMPRESSO"] = null,
+        ["ID_DESTINO_VENDA"] = null,
+        ["ID_ORIGEM_ATENDIMENTO"] = null,
+        ["HR_CNC"] = null,
+        ["ID_CAMPANHA"] = null,
+        ["ID_PORTADOR_PBM"] = null,
+        ["ID_OS"] = null,
+        ["ID_ORCA"] = null,
+        ["IDENTIFICACAO"] = null,
+        ["VERSAO"] = null,
+        ["TCP_IP"] = null,
+        ["HOSTNAME"] = null,
+        ["MEMORIA"] = null,
+        ["MEMORIA_LIVRE"] = null,
+        ["ESPACO_DISCO"] = null,
+        ["ESPACO_DISCO_LIVRE"] = null,
+        ["ID_OPE1"] = null,
+        ["ID_CON"] = null,
+        ["ID_TURNO"] = null,
+        ["ID_MEDICO"] = null,
+        ["ID_SUP_PEDIDO"] = null,
+        ["ID_SUP_DESCONTO"] = null,
+        ["ID_TIPO_PRC"] = null,
+        ["DT_ENTREGA_PBM"] = null,
+        ["NRO_NSU"] = null,
+        ["NRO_NSU_LOJA"] = null,
+        ["VR_DESCONTO_SUP"] = 0,
+        ["PER_DESCONTO_SUP"] = 0,
+        ["PER_ACRESCIMO_SUP"] = 0,
+        ["VR_ACRESCIMO_SUP"] = 0,
+        ["VR_DESCONTO_CONFERENCIA"] = 0,
+        ["VR_PROMOCAO"] = null,
+        ["VR_ENTREGA_R"] = null,
+        ["TIPO_COBRANCA_ENTREGA"] = null,
+        ["HAVER"] = null,
+        ["QTDE_HAVER"] = null,
+        ["VR_ACRESCIMO_CONFERENCIA"] = 0,
+        ["DOC_CLI"] = null,
+        ["CRM_MEDICO"] = null,
+        ["TP_CRM_MEDICO"] = null,
+        ["UF_CRM_MEDICO"] = null,
+        ["DT_PRESCRICAO"] = null,
+        ["NRO_CRT_BENEFICIO"] = null,
+        ["TP_CRT_BENEFICIO"] = null,
+        ["LOG_PBM"] = null,
+        ["LOG_PBM_FN"] = null,
+        ["MULTI_EMPRESA"] = null,
+        ["ID_TIPO_COMANDA"] = null,
+        ["PROCESSA_PIX_PED"] = null,
+        ["ADC_TIPO_PESSOA"] = null,
+        ["ADC_COD_PAIS"] = null,
+        ["ADC_DOCUMENTO"] = null,
+        ["ADC_TELEFONE"] = null,
+        ["ADC_INSCRG"] = null,
+        ["ADC_NUMERO"] = null,
+        ["ADC_INSCPR"] = null,
+        ["ADC_INSCE"] = null,
+        ["ADC_CPF"] = null,
+        ["ADC_CNPJ"] = null,
+        ["ADC_ENDERECO"] = null,
+        ["ADC_CEP"] = null,
+        ["ID_TIPO_COMANDA_ORIGEM"] = null,
+        ["ID_FIDELIDADE"] = null,
+        ["ADC_FIDELIDADE_PONTOS"] = null,
+        ["ADC_CIDADE"] = null,
+        ["ADC_BAIRRO"] = null,
+        ["ADC_UF"] = null,
+        ["ADC_VEICULOPLACA"] = null,
+        ["ADC_VEICULOKM"] = null,
+        ["ADC_MOTORISTANOME"] = null,
+        ["ADC_MOTORISTADOC"] = null,
+        ["ADC_IDENTIFICACAO"] = null,
+        ["ADC_OBSERVACAO"] = null,
+        ["ADC_TROCO"] = null,
+        ["ADC_ENTREGADORNOME"] = null,
+        ["CONFERENCIA"] = null,
+        ["ADC_OBSERVACAO_FISCAL"] = null,
+        ["ADC_COMPLEMENTO"] = null,
+        ["ADC_PONTO_REF"] = null,
+        ["PROC_PGTO_PED"] = null,
+        ["PROCESSA_TEF_PED"] = null,
+        ["PROCESSA_PBM_PED"] = null,
+        ["ID_PES_PBM"] = null,
+        ["AUTORIZACAO"] = null,
+        ["ID_DESCONTO"] = null,
+        ["VR_VENDA_PMC"] = null,
+        ["ID_COMISSAO"] = null,
+        ["PER_COMISSAO_VEN"] = null,
+        ["PER_COMISSAO_FOR"] = null,
+        ["PER_COMISSAO"] = null,
+        ["BUSCAR_RECEITA"] = null,
+        ["CONFERIDO"] = null,
+        ["COMPROVANTE"] = null,
+        ["TE_FECHA_AUTOMATICO"] = null
+    };
+
+    private static Dictionary<string, object?> BuildProdExtraFields(string hrVenda, long idDptoD) => new()
+    {
+        ["ID_TIPO_DOCUMENTO"] = null,
+        ["ID_PACIENTE"] = null,
+        ["ID_SUP_ITEM_QTDE_NEGATIVA"] = null,
+        ["ID_CLASSE_TERAPEUTICA"] = null,
+        ["RECEITA_PENDENTE"] = null,
+        ["RECEITA_COMP_NOME"] = null,
+        ["RECEITA_COMP_NRO_DOCUMENTO"] = null,
+        ["RECEITA_COMP_ORG_EXP"] = null,
+        ["RECEITA_COMP_ORG_EXP_UF"] = null,
+        ["RECEITA_PACI_NOME"] = null,
+        ["RECEITA_PACI_DT_NASCIMENTO"] = null,
+        ["RECEITA_PACI_UNIDADE_IDADE"] = null,
+        ["RECEITA_PACI_IDADE"] = null,
+        ["RECEITA_PACI_SEXO"] = null,
+        ["RECEITA_PACI_USO_CONTINUO"] = null,
+        ["PESO"] = 0,
+        ["ID_DPTO_D"] = idDptoD,
+        ["ID_FOR"] = null,
+        ["ID_FAROL_MARGEM"] = null,
+        ["FAROL_MARGEM_CURVA"] = null,
+        ["FAROL_MARGEM_COR"] = null,
+        ["ID_TANQUE"] = null,
+        ["ID_CAMPANHAS"] = null,
+        ["CAMPANHAS"] = null,
+        ["CAMPANHAS_APL"] = null,
+        ["ID_PROMO"] = null,
+        ["QTDE_P"] = 0,
+        ["PER_DESCONTO_OLD"] = 0,
+        ["NRO_RE022"] = null,
+        ["VR_ENTREGA"] = 0,
+        ["VR_ENTREGA_R"] = null,
+        ["QTDE_HAVER"] = null,
+        ["PBM_STATUS_RET"] = null,
+        ["ID_PORTADOR_PBM"] = null,
+        ["VR_TAXA_SERVICO"] = 0,
+        ["PBM_STATUS_RET_DESC"] = null,
+        ["PBM_EFETIVADO"] = null,
+        ["PBM_TIPO"] = null,
+        ["PBM_COD_CAT_PROD"] = null,
+        ["PBM_VR_PACIENTE"] = null,
+        ["PBM_VR_SUBSIDIO"] = null,
+        ["PBM_HAS"] = null,
+        ["ID_BOMBA"] = null,
+        ["ID_BICO"] = null,
+        ["ID_COMPRADOR"] = null,
+        ["ID_MEDICO"] = null,
+        ["ID_RECEITA"] = null,
+        ["CAPTACAO_RECEITA"] = null,
+        ["ID_TIPO_COMANDA"] = null,
+        ["ID_PES_PBM"] = null,
+        ["NSU"] = null,
+        ["ID_DESCONTO"] = null,
+        ["ID_COMISSAO"] = null,
+        ["PER_COMISSAO_VEN"] = null,
+        ["PER_COMISSAO_FOR"] = null,
+        ["PER_COMISSAO"] = null,
+        ["VR_VENDA_PMC"] = null,
+        ["BUSCAR_RECEITA"] = null,
+        ["CONFERIDO"] = null,
+        ["COMPROVANTE"] = null,
+        ["ID_SUP_ITEM_DESC"] = null,
+        ["ID_SETOR"] = null,
+        ["VR_DESCONTO_CONFERENCIA"] = 0,
+        ["VR_ACRESCIMO_CONFERENCIA"] = 0,
+        ["BALANCA"] = null,
+        ["VR_VENDA_ATUAL"] = 0,
+        ["VR_ESPECIAL"] = 0,
+        ["APLICACAO"] = null,
+        ["APLICACAO_CONDICAO"] = null,
+        ["PER_DESCONTO_ESPECIAL"] = 0,
+        ["PER_ACRESCIMO_ESPECIAL"] = 0,
+        ["PER_DESC_PADRAO"] = 0,
+        ["PER_DESC_MAXIMO"] = 0,
+        ["PER_DESCONTO_NEGOCIADO"] = 0,
+        ["PER_DESCONTO_NEGOCIADO_ATUAL"] = 0,
+        ["ID_TIPO_PRC"] = null,
+        ["QTDE_VOL"] = 0,
+        ["QTDE_A"] = 0,
+        ["QTDE_S"] = 0,
+        ["QTDE_M"] = 0,
+        ["PER_DESCONTO_R"] = 0,
+        ["PER_ACRESCIMO_R"] = 0,
+        ["VR_DESCONTO_P"] = 0,
+        ["VR_DESCONTO_R"] = 0,
+        ["VR_ACRESCIMO_R"] = 0,
+        ["VR_CUSTO_AQUISICAO"] = 0,
+        ["VR_CUSTO_REPOSICAO"] = 0,
+        ["VR_CUSTO_EFETIVO"] = 0,
+        ["VR_CUSTO_MEDIO"] = 0,
+        ["COMB_INICIANTE"] = 0,
+        ["COMB_ENCERRANTE"] = 0,
+        ["IMPRESSO_HORA"] = hrVenda,
+        ["DT_PRESCRICAO"] = null,
+        ["NRO_NOTIFICACAO"] = null,
+        ["MED_DURACAO"] = null,
+        ["MED_PERIODICO"] = "NAO",
+        ["MED_CONTROLADO"] = "NAO",
+        ["AUTORIZACAO"] = null,
+        ["TP_CONVENIO"] = null,
+        ["STRING_AUTOMACAO"] = null,
+        ["CID"] = null,
+        ["ID_SUP_ITEM_CNC"] = null,
+        ["HR_ITEM_CNC"] = null,
+        ["ITEM_AGENDADO"] = null,
+        ["TE_FECHA_AUTOMATICO"] = null
+    };
+
+    private static Dictionary<string, object?> BuildPgtoExtraFields(long? idAgendaPgto) => new()
+    {
+        ["HOTKEY"] = null,
+        ["PER_COMISSAO"] = 0,
+        ["PER_PGTO_D"] = 0,
+        ["PER_PGTO_A"] = 0,
+        ["ID_AGENDA"] = idAgendaPgto,
+        ["VR_PGTO_A_TAXA"] = 0,
+        ["PER_TAXA"] = 0,
+        ["ID_PES_PBM"] = null,
+        ["NSU"] = 0,
+        ["AUTORIZACAO"] = 0,
+        ["ID_DESCONTO"] = 0,
+        ["PER_COMISSAO_VEN"] = 0,
+        ["PER_COMISSAO_FOR"] = 0,
+        ["VR_VENDA_PMC"] = 0,
+        ["COMPROVANTE"] = 0
+    };
+
     public static DataSnapCriteriaEnvelope BuildEstacoesCriteria() =>
         new(
             ClassName: "TCriteria",
@@ -310,9 +611,6 @@ public static class DataSnapProtocolMapper
             CritList: [],
             OrdList: []);
 
-    /// <summary>
-    /// Critério literal C_MB_FN_PGTO com parâmetro ID_PDV (DataType=24) confirmado em Atualizacao.inserePGTOLocal().
-    /// </summary>
     public static DataSnapCriteriaEnvelope BuildPagamentosByPdvCriteria(long idPdv) =>
         new(
             ClassName: "TCriteria",

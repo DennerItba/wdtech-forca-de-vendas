@@ -1672,6 +1672,62 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
         return new { idPes, pessoa, tipos, tiposDistintos, enderecos, situacoes, triggers, cols };
     }
 
+    public async Task<long?> GetProdDptoIdAsync(long idProd, CancellationToken ct)
+    {
+        try
+        {
+            var (conn, tx) = await OpenReadOnlyAsync(ct);
+            await using var _c = conn;
+            await using var _t = tx;
+            const string sql = """
+                SELECT COALESCE(
+                    (SELECT id_dpto_d FROM public.vnd_pedido_prod WHERE id_prod = @idProd AND id_dpto_d IS NOT NULL LIMIT 1),
+                    (SELECT id_dpto FROM public.eq_prod WHERE id_prod = @idProd AND id_dpto IS NOT NULL LIMIT 1),
+                    (SELECT id_dpto_d FROM public.vnd_pedido_prod WHERE id_dpto_d IS NOT NULL LIMIT 1),
+                    1
+                );
+                """;
+            await using var cmd = new NpgsqlCommand(sql, conn, tx);
+            cmd.Parameters.AddWithValue("@idProd", idProd);
+            var val = await cmd.ExecuteScalarAsync(ct);
+            await tx.CommitAsync(ct);
+            return val is null or DBNull ? 1L : Convert.ToInt64(val);
+        }
+        catch
+        {
+            return 1L;
+        }
+    }
+
+    public async Task<long?> GetPgtoAgendaIdAsync(long? idPdv, long idPgto, CancellationToken ct)
+    {
+        try
+        {
+            var (conn, tx) = await OpenReadOnlyAsync(ct);
+            await using var _c = conn;
+            await using var _t = tx;
+            const string sql = """
+                SELECT id_agenda
+                  FROM public.tb_pdv_pgto
+                 WHERE id_pgto = @idPgto
+                   AND id_agenda IS NOT NULL
+                   AND (@idPdv IS NULL OR id_pdv = @idPdv)
+                 ORDER BY id_pdv_pgto ASC
+                 LIMIT 1;
+                """;
+            await using var cmd = new NpgsqlCommand(sql, conn, tx);
+            cmd.Parameters.AddWithValue("@idPgto", idPgto);
+            AddNullableBigInt(cmd, "@idPdv", idPdv);
+            var val = await cmd.ExecuteScalarAsync(ct);
+            await tx.CommitAsync(ct);
+            return val is null or DBNull ? null : Convert.ToInt64(val);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public async Task<ErpOrderConfirmation> ConfirmOrderExistsAsync(
         long idEmp,
         string operationUuid,

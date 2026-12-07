@@ -274,6 +274,78 @@ public sealed class PedidosController(
         });
     }
 
+    /// <summary>
+    /// Consulta efetivamente no Nereus (somente leitura, SEM retransmitir) se um pedido local já foi gravado.
+    /// Atualiza o status local para "confirmado" (com o número real nro_pedido) caso exista no ANSG,
+    /// ou libera "resultado_desconhecido" para diagnóstico/reenvio caso confirmado ausente no ANSG.
+    /// </summary>
+    [HttpPost("{operationUuid}/consultar-nereus")]
+    public async Task<ActionResult<object>> ConsultarNoNereus(string operationUuid, CancellationToken ct)
+    {
+        using var _lock = await concurrencyGuard.AcquireAsync(operationUuid, ct);
+        var (idEmp, idVen, isPriv, username, role) = GetContext();
+        var order = localDb.GetLocalOrder(operationUuid, idEmp, isPriv, idVen);
+        if (order is null)
+            return NotFound(new { message = "Pedido local não encontrado." });
+
+        var confirm = await ansgRepo.ConfirmOrderExistsAsync(order.IdEmp, order.OperationUuid, order.ErpPedidoId, ct);
+        if (confirm.ConfirmedInErp && !string.IsNullOrWhiteSpace(confirm.ErpPedidoId))
+        {
+            var nroReal = !string.IsNullOrWhiteSpace(confirm.NroPedido) ? confirm.NroPedido : confirm.ErpPedidoId;
+            var msg = $"Pedido enviado com sucesso! Nº Nereus: {nroReal}.";
+            localDb.UpdateOrderIntegrationState(order.OperationUuid, "confirmado", nroReal, msg, erpIntegrado: true, revalidation: order.UltimaRevalidacao);
+            localDb.AddAudit(username, role, idEmp, idVen, "ORDER_CONFIRMED_BY_LOOKUP", $"pedido:{order.OperationUuid}", $"Confirmado no ANSG: id={confirm.ErpPedidoId}, nro={nroReal}, status={confirm.ErpStatus}");
+            var updated = localDb.GetLocalOrder(order.OperationUuid, idEmp, isPriv, idVen)!;
+            return Ok(new { found = true, order = updated, nroPedido = nroReal, erpStatus = confirm.ErpStatus, message = msg });
+        }
+
+        // Não encontrado no ANSG: se estava travado em resultado_desconhecido, libera para pendente com diagnóstico
+        if (order.Status == "resultado_desconhecido")
+        {
+            var diagMsg = "Pedido não localizado no Nereus. Verificado em vnd_pedido sem registro; liberado para reenvio com o mesmo UUID.";
+            localDb.UpdateOrderIntegrationState(order.OperationUuid, "pendente", null, diagMsg, erpIntegrado: false, revalidation: order.UltimaRevalidacao);
+            localDb.AddAudit(username, role, idEmp, idVen, "ORDER_NOT_FOUND_RELEASED", $"pedido:{order.OperationUuid}", diagMsg);
+            var released = localDb.GetLocalOrder(order.OperationUuid, idEmp, isPriv, idVen)!;
+            return Ok(new { found = false, releasedForRetry = true, order = released, message = diagMsg });
+        }
+
+        return Ok(new
+        {
+            found = false,
+            releasedForRetry = false,
+            order,
+            message = "Pedido ainda não localizado no Nereus (vnd_pedido)."
+        });
+    }
+
+    /// <summary>
+    /// Consulta automaticamente (somente leitura, SEM retransmitir) todos os pedidos pendentes/aguardando confirmação no ANSG.
+    /// </summary>
+    [HttpPost("consultar-pendentes-nereus")]
+    public async Task<ActionResult<object>> ConsultarPendentesNoNereus(CancellationToken ct)
+    {
+        var (idEmp, idVen, isPriv, username, role) = GetContext();
+        var orders = localDb.ListLocalOrders(idEmp, isPriv, idVen, null)
+            .Where(o => !o.ErpIntegrado && (o.Status == "pendente" || o.Status == "resultado_desconhecido"))
+            .ToList();
+
+        int confirmedCount = 0;
+        foreach (var order in orders)
+        {
+            var confirm = await ansgRepo.ConfirmOrderExistsAsync(order.IdEmp, order.OperationUuid, order.ErpPedidoId, ct);
+            if (confirm.ConfirmedInErp && !string.IsNullOrWhiteSpace(confirm.ErpPedidoId))
+            {
+                var nroReal = !string.IsNullOrWhiteSpace(confirm.NroPedido) ? confirm.NroPedido : confirm.ErpPedidoId;
+                var msg = $"Pedido enviado com sucesso! Nº Nereus: {nroReal}.";
+                localDb.UpdateOrderIntegrationState(order.OperationUuid, "confirmado", nroReal, msg, erpIntegrado: true, revalidation: order.UltimaRevalidacao);
+                localDb.AddAudit(username, role, idEmp, idVen, "ORDER_AUTO_CONFIRMED_LOOKUP", $"pedido:{order.OperationUuid}", $"Confirmado automaticamente no ANSG: nro={nroReal}");
+                confirmedCount++;
+            }
+        }
+
+        return Ok(new { checkedCount = orders.Count, confirmedCount });
+    }
+
     [HttpGet("erp")]
     public async Task<ActionResult<PagedResult<ErpPedidoResumoDto>>> ListarPedidosErp(
         [FromQuery] int page = 1,

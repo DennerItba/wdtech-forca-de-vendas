@@ -7,6 +7,7 @@ import {
   CloudOff,
   FileEdit,
   RefreshCw,
+  Search,
   ShieldAlert,
   UploadCloud,
   UserRoundPen,
@@ -47,7 +48,43 @@ export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPagePr
 
   useEffect(() => {
     loadOffline();
-  }, []);
+    if (isOnline) {
+      // Consulta automática somente leitura no Nereus (SEM retransmitir pedidos)
+      api
+        .consultarPendentesNereus()
+        .then((res) => {
+          if (res.confirmedCount > 0) {
+            setFeedback({
+              type: 'info',
+              text: `${res.confirmedCount} pedido(s) confirmado(s) automaticamente no Nereus.`,
+            });
+            qc.invalidateQueries({ queryKey: ['local-orders'] });
+            qc.invalidateQueries({ queryKey: ['erp-orders'] });
+            qc.invalidateQueries({ queryKey: ['dashboard'] });
+          }
+        })
+        .catch(() => {});
+    }
+  }, [isOnline, qc]);
+
+  const handleConsultarNoNereus = async (operationUuid: string) => {
+    setSyncingUuid(operationUuid);
+    setFeedback({ type: 'info', text: 'Consultando confirmação do pedido no Nereus...' });
+    try {
+      const res = await api.consultarPedidoNereus(operationUuid);
+      setFeedback({ type: res.found ? 'info' : 'warn', text: res.message });
+      await qc.invalidateQueries({ queryKey: ['local-orders'] });
+      await qc.invalidateQueries({ queryKey: ['erp-orders'] });
+      await qc.invalidateQueries({ queryKey: ['dashboard'] });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Aguardando conexão com o servidor.',
+      });
+    } finally {
+      setSyncingUuid(null);
+    }
+  };
 
   const ordersQuery = useQuery({
     queryKey: ['local-orders'],
@@ -219,6 +256,17 @@ export function SincronizacaoPage({ isOnline, onEditOrder }: SincronizacaoPagePr
                         <Button size="sm" variant="primary" onClick={() => onEditOrder(order)}>
                           <FileEdit className="h-3.5 w-3.5" />
                           Corrigir Pedido
+                        </Button>
+                      )}
+                      {!order.offlineOnly && !order.erpIntegrado && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={!isOnline || syncingUuid === order.operationUuid}
+                          onClick={() => handleConsultarNoNereus(order.operationUuid)}
+                        >
+                          <Search className="h-3.5 w-3.5" />
+                          Consultar no Nereus
                         </Button>
                       )}
                       {order.offlineOnly ? (

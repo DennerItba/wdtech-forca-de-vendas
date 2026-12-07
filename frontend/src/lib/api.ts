@@ -289,6 +289,18 @@ export const api = {
       { method: 'POST' }
     ),
 
+  consultarPedidoNereus: (operationUuid: string) =>
+    apiFetch<{ found: boolean; releasedForRetry?: boolean; order: LocalOrder; nroPedido?: string; message: string }>(
+      `/api/pedidos/${encodeURIComponent(operationUuid)}/consultar-nereus`,
+      { method: 'POST' }
+    ),
+
+  consultarPendentesNereus: () =>
+    apiFetch<{ checkedCount: number; confirmedCount: number }>(
+      '/api/pedidos/consultar-pendentes-nereus',
+      { method: 'POST' }
+    ),
+
   listarErrosSync: () => apiFetch<SyncErrorLog[]>('/api/pedidos/erros-sincronizacao'),
 
   getAdminConfig: () => apiFetch<AdminErpConfigView>('/api/admin/erp-config'),

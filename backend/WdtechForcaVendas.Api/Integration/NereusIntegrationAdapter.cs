@@ -51,10 +51,34 @@ public sealed class NereusIntegrationAdapter(
     public async Task<NereusIntegrationResult> SendOrderAsync(LocalOrderDto order, CancellationToken ct)
     {
         var erpCfg = localDb?.GetErpConfig();
+        var dsCfgPre = localDb?.GetNereusDataSnapConfig() ?? new NereusDataSnapConfig
+        {
+            BaseUrl = options.NereusIntermediaryBaseUrl,
+            OrderPath = options.NereusOrderPath,
+            Username = options.NereusDataSnapUsername,
+            Password = options.NereusDataSnapPassword,
+            AuthToken = options.NereusAuthToken
+        };
+        long? idAgendaPgto = order.IdPgto.HasValue && order.IdPgto.Value > 0
+            ? await confirmationLookup.GetPgtoAgendaIdAsync(erpCfg?.EstacaoId, order.IdPgto.Value, ct)
+              ?? await FetchPgtoAgendaFromDataSnapAsync(dsCfgPre, erpCfg?.EstacaoId, order.IdPgto.Value, ct)
+            : null;
+        var prodDptoMap = new Dictionary<long, long>();
+        foreach (var item in order.Itens)
+        {
+            if (!prodDptoMap.ContainsKey(item.IdProd))
+            {
+                var dpto = await confirmationLookup.GetProdDptoIdAsync(item.IdProd, ct);
+                if (dpto.HasValue && dpto.Value > 0)
+                    prodDptoMap[item.IdProd] = dpto.Value;
+            }
+        }
         var dataSnapInvoke = DataSnapProtocolMapper.BuildProcPedidoInvoke(
             order,
             idPdvOrigem: erpCfg?.EstacaoId,
-            idPdvSelecionado: erpCfg?.PdvSelecionadoId);
+            idPdvSelecionado: erpCfg?.PdvSelecionadoId,
+            idAgendaPgto: idAgendaPgto,
+            prodDptoMap: prodDptoMap);
         var payloadJson = JsonSerializer.Serialize(dataSnapInvoke, JsonOpts);
         var sw = Stopwatch.StartNew();
 
@@ -251,6 +275,10 @@ public sealed class NereusIntegrationAdapter(
                 // Erro 4xx de negócio (sem retry)
                 if (statusCode >= 400 && statusCode < 500 && statusCode != 408 && statusCode != 429)
                 {
+                    var dsErr4xx = TryExtractDataSnapError(rawBody);
+                    logger.LogWarning(
+                        "ProcPedido recusado (HTTP {Status}) em {DurationMs}ms para {Uuid}: {Error}",
+                        statusCode, sw.ElapsedMilliseconds, order.OperationUuid, dsErr4xx ?? rawBody);
                     sw.Stop();
                     return new NereusIntegrationResult(
                         Accepted: false,
@@ -258,7 +286,9 @@ public sealed class NereusIntegrationAdapter(
                         DuplicateReconciled: false,
                         Outcome: "REJECTED_BUSINESS",
                         Code: $"DATASNAP_HTTP_{statusCode}",
-                        Message: $"Pedido não enviado: recusado pelo Nereus (código {statusCode}).",
+                        Message: !string.IsNullOrWhiteSpace(dsErr4xx)
+                            ? $"Pedido não enviado: {dsErr4xx}"
+                            : $"Pedido não enviado: recusado pelo Nereus (código {statusCode}).",
                         ErpPedidoId: null,
                         HttpStatusCode: statusCode,
                         DurationMs: sw.ElapsedMilliseconds,
@@ -266,7 +296,55 @@ public sealed class NereusIntegrationAdapter(
                         PayloadJson: payloadJson);
                 }
 
-                // Resultado desconhecido (5xx) — sem retry automático enquanto NereusIdempotencyVerified=false
+                // Erro 5xx do DataSnap: logar erro real, verificar se gravou no ANSG e devolver causa exata
+                var dsErr5xx = TryExtractDataSnapError(rawBody);
+                logger.LogError(
+                    "ProcPedido retornou HTTP {Status} em {DurationMs}ms para {Uuid}. URL={Url}. Resposta={Body}",
+                    statusCode, sw.ElapsedMilliseconds, order.OperationUuid, targetUrl,
+                    rawBody.Length > 1000 ? rawBody[..1000] : rawBody);
+
+                var postErrConfirm = await confirmationLookup.ConfirmOrderExistsAsync(
+                    order.IdEmp, order.OperationUuid, order.OperationUuid.ToUpperInvariant(), ct);
+                if (postErrConfirm.ConfirmedInErp && !string.IsNullOrWhiteSpace(postErrConfirm.ErpPedidoId))
+                {
+                    sw.Stop();
+                    var nroConf = !string.IsNullOrWhiteSpace(postErrConfirm.NroPedido)
+                        ? postErrConfirm.NroPedido
+                        : postErrConfirm.ErpPedidoId;
+                    return new NereusIntegrationResult(
+                        Accepted: true,
+                        BlockedBySafetyFlag: false,
+                        DuplicateReconciled: true,
+                        Outcome: "CONFIRMED",
+                        Code: "ERP_CONFIRMED",
+                        Message: $"Pedido enviado com sucesso! Nº Nereus: {nroConf}.",
+                        ErpPedidoId: nroConf,
+                        HttpStatusCode: statusCode,
+                        DurationMs: sw.ElapsedMilliseconds,
+                        AttemptsMade: attempt,
+                        PayloadJson: payloadJson);
+                }
+
+                // Se o DataSnap retornou mensagem explícita {"error":"..."} e o pedido NÃO existe no ANSG,
+                // trata como rejeição diagnóstica (não trava em resultado_desconhecido)
+                if (!string.IsNullOrWhiteSpace(dsErr5xx))
+                {
+                    sw.Stop();
+                    return new NereusIntegrationResult(
+                        Accepted: false,
+                        BlockedBySafetyFlag: false,
+                        DuplicateReconciled: false,
+                        Outcome: "REJECTED_BUSINESS",
+                        Code: $"DATASNAP_HTTP_{statusCode}",
+                        Message: $"Pedido não enviado: {dsErr5xx}",
+                        ErpPedidoId: null,
+                        HttpStatusCode: statusCode,
+                        DurationMs: sw.ElapsedMilliseconds,
+                        AttemptsMade: attempt,
+                        PayloadJson: payloadJson);
+                }
+
+                // Resultado desconhecido (5xx sem corpo de erro) — sem retry automático enquanto NereusIdempotencyVerified=false
                 if (options.NereusIdempotencyVerified && attempt <= maxRetries)
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(200 * attempt), ct);
@@ -351,6 +429,44 @@ public sealed class NereusIntegrationAdapter(
             DurationMs: sw.ElapsedMilliseconds,
             AttemptsMade: attempt,
             PayloadJson: payloadJson);
+    }
+
+    private async Task<long?> FetchPgtoAgendaFromDataSnapAsync(
+        NereusDataSnapConfig dsCfg,
+        long? idPdv,
+        long idPgto,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(dsCfg.BaseUrl) || !idPdv.HasValue || idPdv.Value <= 0)
+            return null;
+        try
+        {
+            var critJson = JsonSerializer.Serialize(DataSnapProtocolMapper.BuildPagamentosByPdvCriteria(idPdv.Value));
+            var url = $"{dsCfg.BaseUrl.TrimEnd('/')}{DataSnapProtocolMapper.DefaultSearchDbxReaderPath}/{Uri.EscapeDataString(critJson)}/";
+            var client = httpClientFactory.CreateClient("NereusIntermediary");
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            AttachDataSnapAuthAndSession(req, dsCfg);
+            using var resp = await client.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode) return null;
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(body);
+            if (!doc.RootElement.TryGetProperty("result", out var res) || res.GetArrayLength() == 0)
+                return null;
+            var tbl = res[0];
+            if (!tbl.TryGetProperty("ID_PGTO", out var pgArr) || !tbl.TryGetProperty("ID_AGENDA", out var agArr))
+                return null;
+            for (var i = 0; i < pgArr.GetArrayLength() && i < agArr.GetArrayLength(); i++)
+            {
+                if (pgArr[i].TryGetInt64(out var pId) && pId == idPgto && agArr[i].TryGetInt64(out var aId))
+                    return aId;
+            }
+        }
+        catch
+        {
+            // fallback silencioso
+        }
+        return null;
     }
 
     private void AttachDataSnapAuthAndSession(HttpRequestMessage req, NereusDataSnapConfig dsCfg)
@@ -468,6 +584,27 @@ public sealed class NereusIntegrationAdapter(
         {
             return (false, null, "Resposta DataSnap não é um JSON válido.");
         }
+    }
+
+    private static string? TryExtractDataSnapError(string rawBody)
+    {
+        if (string.IsNullOrWhiteSpace(rawBody)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(rawBody);
+            if (doc.RootElement.TryGetProperty("error", out var err))
+                return err.GetString()?.Trim();
+            if (doc.RootElement.TryGetProperty("message", out var msg))
+                return msg.GetString()?.Trim();
+        }
+        catch
+        {
+            // Se não for JSON, devolve trecho de texto plano sem HTML longo
+            var trimmed = rawBody.Trim();
+            if (!trimmed.StartsWith('<') && trimmed.Length <= 240)
+                return trimmed;
+        }
+        return null;
     }
 
     private static string? TryGetStringIgnoreCase(JsonElement obj, string name)
