@@ -33,6 +33,8 @@ import type {
 } from '@/types/api';
 
 interface CartPanelProps {
+  saleFlow?: boolean;
+  productPicker?: import('react').ReactNode;
   cart: CartState;
   user: UserProfile;
   vendedores: VendedorOption[];
@@ -45,6 +47,8 @@ interface CartPanelProps {
 }
 
 export function CartPanel({
+  saleFlow = false,
+  productPicker,
   cart,
   user,
   vendedores,
@@ -350,15 +354,15 @@ export function CartPanel({
   };
 
   return (
-    <Card className="flex h-full flex-col overflow-hidden">
+    <Card className={saleFlow ? "flex flex-col overflow-hidden" : "flex h-full flex-col overflow-hidden"}>
       {/* Header */}
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-gradient-to-r from-[#030817] via-[#0B1B3D] to-[#12163D] px-4 py-3 text-[#E8EDF5]">
         <div className="flex items-center gap-2">
           <ShoppingCart className="h-4 w-4 text-sky-400" />
           <div>
-            <h2 className="text-sm font-bold leading-tight">Carrinho Persistente</h2>
+            <h2 className="text-sm font-bold leading-tight">{saleFlow ? 'Novo pedido' : 'Carrinho Persistente'}</h2>
             <p className="text-[11px] text-sky-200/80">
-              {cart.vendedor ? `Ven #${cart.vendedor.idVen} ${cart.vendedor.nome}` : 'Vendedor pendente'} •{' '}
+              {cart.vendedor ? (saleFlow ? cart.vendedor.nome : `Ven #${cart.vendedor.idVen} ${cart.vendedor.nome}`) : 'Vendedor pendente'} •{' '}
               {cart.itens.length} {cart.itens.length === 1 ? 'item' : 'itens'}
             </p>
           </div>
@@ -387,7 +391,7 @@ export function CartPanel({
       </div>
 
       {/* Vendedor do Pedido (public.fn_pes ativo) */}
-      <div className="border-b border-[var(--border-subtle)] p-3 pb-2.5">
+      {(!saleFlow || !cart.vendedor) && <div className="border-b border-[var(--border-subtle)] p-3 pb-2.5">
         {cart.vendedor ? (
           <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-elevated)]/70 p-2.5">
             <div className="min-w-0">
@@ -480,7 +484,7 @@ export function CartPanel({
             </div>
           </div>
         )}
-      </div>
+      </div>}
 
       {/* Cliente selecionado */}
       <div className="border-b border-[var(--border-subtle)] p-3">
@@ -492,8 +496,9 @@ export function CartPanel({
                 <p className="truncate text-xs font-bold">{cart.cliente.razao}</p>
               </div>
               <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                Cód. #{cart.cliente.idCli} • Limite: {formatBRL(cart.cliente.limiteCreditoConvenio)}
+                {saleFlow ? [cart.cliente.cnpj || cart.cliente.cpf, cart.cliente.cidade].filter(Boolean).join(' • ') : `Cód. #${cart.cliente.idCli} • Limite: ${formatBRL(cart.cliente.limiteCreditoConvenio)}`}
               </p>
+              {saleFlow && cart.cliente.endereco && <p className="mt-1 text-xs text-[var(--text-muted)]">{[cart.cliente.endereco, cart.cliente.bairro, cart.cliente.cep].filter(Boolean).join(' • ')}</p>}
               {cart.cliente.bloqueado && (
                 <Badge tone="rose" className="mt-1">
                   Cliente com bloqueio comercial
@@ -512,12 +517,13 @@ export function CartPanel({
         )}
       </div>
 
+      {saleFlow && productPicker}
       {/* Lista de itens */}
-      <div className="flex-1 space-y-2.5 overflow-y-auto p-3 max-h-[340px] lg:max-h-none">
+      <div className={saleFlow ? 'space-y-2.5 p-3' : 'flex-1 space-y-2.5 overflow-y-auto p-3 max-h-[340px] lg:max-h-none'}>
         {cart.itens.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-10 text-center text-[var(--text-muted)]">
             <ShoppingCart className="mb-2 h-8 w-8 opacity-30" />
-            <p className="text-sm font-medium">Seu carrinho está vazio</p>
+            <p className="text-sm font-medium">Nenhum produto adicionado</p>
             <p className="text-xs opacity-75">Adicione produtos do catálogo ou leia um código de barras.</p>
           </div>
         ) : (
@@ -823,7 +829,7 @@ export function CartPanel({
           </div>
         )}
 
-        <div className="grid grid-cols-3 gap-2">
+        {!saleFlow && <div className="grid grid-cols-3 gap-2">
           <Button
             variant="secondary"
             size="sm"
@@ -851,7 +857,7 @@ export function CartPanel({
             <MessageCircle className="h-3.5 w-3.5" />
             WhatsApp
           </a>
-        </div>
+        </div>}
 
         <div className="grid grid-cols-2 gap-2">
           <Button
@@ -881,7 +887,7 @@ export function CartPanel({
                 ? 'Enviar Orçamento'
                 : activeNativeTipo === 'DAV-OS'
                   ? 'Enviar OS'
-                  : 'Enviar Pedido'}
+                  : saleFlow ? 'Finalizar e enviar' : 'Enviar Pedido'}
           </Button>
         </div>
       </div>
