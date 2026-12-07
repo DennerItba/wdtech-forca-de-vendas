@@ -234,7 +234,7 @@ public sealed class PedidosController(
             localDb.UpdateOrderIntegrationState(
                 order.OperationUuid,
                 nextStatus,
-                null,
+                integrationResult.ReservedNroPedido ?? integrationResult.ErpPedidoId,
                 integrationResult.Message,
                 erpIntegrado: false,
                 revalidation: reval);
@@ -311,10 +311,14 @@ public sealed class PedidosController(
         }
 
         // Não encontrado no ANSG: se estava travado em resultado_desconhecido, libera para pendente com diagnóstico
+        // Preserva o número oficial eventualmente reservado (se houver) para reaproveitamento idempotente no reenvio.
         if (order.Status == "resultado_desconhecido")
         {
-            var diagMsg = "Pedido não localizado no Nereus. Verificado em vnd_pedido sem registro; liberado para reenvio com o mesmo UUID.";
-            localDb.UpdateOrderIntegrationState(order.OperationUuid, "pendente", null, diagMsg, erpIntegrado: false, revalidation: order.UltimaRevalidacao);
+            var diagMsg = "Pedido não localizado no Nereus. Liberado para reenvio mantendo a mesma identificação.";
+            var reservedNro = DataSnapProtocolMapper.IsValidCommercialNumber(order.ErpPedidoId) && !Guid.TryParse(order.ErpPedidoId, out _)
+                ? order.ErpPedidoId
+                : null;
+            localDb.UpdateOrderIntegrationState(order.OperationUuid, "pendente", reservedNro, diagMsg, erpIntegrado: false, revalidation: order.UltimaRevalidacao);
             localDb.AddAudit(username, role, idEmp, idVen, "ORDER_NOT_FOUND_RELEASED", $"pedido:{order.OperationUuid}", diagMsg);
             var released = localDb.GetLocalOrder(order.OperationUuid, idEmp, isPriv, idVen)!;
             return Ok(new { found = false, releasedForRetry = true, order = released, message = diagMsg });

@@ -252,7 +252,7 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
 
         Assert.True(res1.Accepted);
         Assert.Equal("CONFIRMED", res1.Outcome);
-        Assert.Equal("DAV-2026-001", res1.ErpPedidoId);
+        Assert.Equal("001", res1.ErpPedidoId);
         Assert.StartsWith("Basic ", capturedAuth);
         Assert.Contains("dssession=SESSION_ABC_123", secondRequestPragma);
         Assert.Equal(2, lookup.LookupCalls);
@@ -780,5 +780,154 @@ public class NereusContractTests : IClassFixture<WebApplicationFactory<Program>>
         Assert.Equal(10, capturedNumbers.Count);
         Assert.Equal(10, capturedNumbers.Distinct().Count());
         Assert.DoesNotContain("0", capturedNumbers);
+    }
+
+    [Fact]
+    public void BuildProcPedidoInvoke_Uses1BasedPaymentSequenceAndRealIdPdvPgto()
+    {
+        var order = BuildSampleOrder() with
+        {
+            Pagamentos =
+            [
+                new OrderPaymentInputDto(1, "DINHEIRO", 50m, 1),
+                new OrderPaymentInputDto(12, "CARTAO", 50m, 2)
+            ]
+        };
+        var pdvPgtoMap = new Dictionary<long, long> { [1] = 7, [12] = 8 };
+        var agendaMap = new Dictionary<long, long> { [1] = 23, [12] = 24 };
+
+        var doc = DataSnapProtocolMapper.BuildProcPedidoInvoke(
+            order,
+            idPdvOrigem: 3,
+            pgtoAgendaMap: agendaMap,
+            nroPedido: "17",
+            pdvPgtoIdMap: pdvPgtoMap);
+
+        Assert.Equal("17", doc.NroPedido);
+        Assert.Equal(2, doc.VndPedidoPgto.Count);
+        Assert.Equal(1, doc.VndPedidoPgto[0].Sequencia);
+        Assert.Equal(7L, doc.VndPedidoPgto[0].IdPdvPgto);
+        Assert.Equal(2, doc.VndPedidoPgto[1].Sequencia);
+        Assert.Equal(8L, doc.VndPedidoPgto[1].IdPdvPgto);
+    }
+
+    [Fact]
+    public async Task DataSnapAdapter_PreservesReservedNumberAfterCommunicationFailureAndReusesOnRetry()
+    {
+        var genCalls = 0;
+        var procCalls = 0;
+        string? secondProcNro = null;
+
+        var handler = new StubHttpHandler(async (req, _) =>
+        {
+            if (req.RequestUri!.AbsoluteUri.Contains("/PRV_TB_PDV/GenNroPedido/"))
+            {
+                genCalls++;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"result":[{"Result":"77"}]}""", Encoding.UTF8, "application/json")
+                };
+            }
+
+            procCalls++;
+            var body = await req.Content!.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(body);
+            var nro = doc.RootElement.GetProperty("NRO_PEDIDO").GetString();
+
+            if (procCalls == 1)
+                throw new HttpRequestException("Simulated network drop");
+
+            secondProcNro = nro;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"result":[{"ID_PEDIDO":"OK-77"}]}""", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var lookup = new StubConfirmationLookup(new ErpOrderConfirmation(true, "OK-77", "77", "ABERTO"));
+        var adapter = new NereusIntegrationAdapter(
+            new AppOptions { ErpWriteEnabled = true, NereusIntermediaryBaseUrl = "http://homolog-anserver.local:8888" },
+            new StubHttpClientFactory(handler),
+            lookup,
+            NullLogger<NereusIntegrationAdapter>.Instance);
+
+        var order = BuildSampleOrder();
+        var first = await adapter.SendOrderAsync(order, CancellationToken.None);
+        Assert.False(first.Accepted);
+        Assert.Null(first.ErpPedidoId);
+        Assert.Equal("77", first.ReservedNroPedido); // número oficial preservado para recuperação
+        Assert.Equal(1, genCalls);
+
+        // Retry usando o número oficial preservado no pedido local -> NÃO chama GenNroPedido novamente
+        var second = await adapter.SendOrderAsync(order with { ErpPedidoId = first.ReservedNroPedido }, CancellationToken.None);
+        Assert.True(second.Accepted);
+        Assert.Equal("77", second.ErpPedidoId);
+        Assert.Equal("77", secondProcNro);
+        Assert.Equal(1, genCalls);
+    }
+
+    [Fact]
+    public async Task DataSnapAdapter_RejectsConfirmationWhenTotalsOrStatusIncompatible()
+    {
+        var handler = new StubHttpHandler((req, _) =>
+        {
+            if (req.RequestUri!.AbsoluteUri.Contains("/PRV_TB_PDV/GenNroPedido/"))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"result":[{"Result":"88"}]}""", Encoding.UTF8, "application/json")
+                });
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"result":[{"ID_PEDIDO":"OK-88"}]}""", Encoding.UTF8, "application/json")
+            });
+        });
+
+        var mismatchLookup = new StubConfirmationLookup(new ErpOrderConfirmation(
+            ConfirmedInErp: false,
+            ErpPedidoId: "OK-88",
+            NroPedido: "88",
+            ErpStatus: "ABERTO",
+            ItensCount: 1,
+            PagamentosCount: 1,
+            PagamentosTotal: 50m,
+            PendenciaFinanceira: false,
+            SemNumeracao: false,
+            HeaderTotal: 100m,
+            ItemsTotal: 100m,
+            TotaisConciliados: false));
+
+        var adapter = new NereusIntegrationAdapter(
+            new AppOptions { ErpWriteEnabled = true, NereusIntermediaryBaseUrl = "http://homolog-anserver.local:8888" },
+            new StubHttpClientFactory(handler),
+            mismatchLookup,
+            NullLogger<NereusIntegrationAdapter>.Instance);
+
+        var res = await adapter.SendOrderAsync(BuildSampleOrder(), CancellationToken.None);
+        Assert.False(res.Accepted);
+        Assert.Equal("ERP_TOTALS_MISMATCH", res.Code);
+    }
+
+    [Fact]
+    public void PaymentValidator_AllowsOrcCodeWithoutPaymentAndRejectsPastDueDate()
+    {
+        var pdvFormas = new[]
+        {
+            new FormaPagamentoDto(12, "CARTAO", "PRAZO", 6, 1, 30, 30, 0, 0, 0, 0, 10m)
+        };
+
+        var orcRes = OrderPaymentValidator.Validate("ORC", false, 150m, 3, Array.Empty<OrderPaymentInputDto>(), pdvFormas);
+        Assert.True(orcRes.IsValid);
+
+        var pastDue = OrderPaymentValidator.Validate(
+            "PRE",
+            false,
+            150m,
+            3,
+            [new OrderPaymentInputDto(12, "CARTAO", 150m, 2, "2020-01-01")],
+            pdvFormas);
+        Assert.False(pastDue.IsValid);
+        Assert.Contains(pastDue.Issues, i => i.Code == "PAST_DUE_DATE");
     }
 }

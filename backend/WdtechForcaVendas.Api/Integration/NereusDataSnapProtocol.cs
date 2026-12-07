@@ -162,7 +162,18 @@ public sealed record ErpOrderConfirmation(
     int PagamentosCount = 0,
     decimal PagamentosTotal = 0m,
     bool PendenciaFinanceira = false,
-    bool SemNumeracao = false);
+    bool SemNumeracao = false,
+    decimal HeaderTotal = 0m,
+    decimal ItemsTotal = 0m,
+    decimal TrocoTotal = 0m,
+    long? IdEmp = null,
+    long? IdPdv = null,
+    long? IdVen = null,
+    string? Situacao = null,
+    string? Cnc = null,
+    bool TotaisConciliados = true,
+    bool VinculoComercialValido = true,
+    bool SituacaoCompativel = true);
 
 public interface IErpOrderConfirmationLookup
 {
@@ -173,6 +184,7 @@ public interface IErpOrderConfirmationLookup
         CancellationToken ct);
 
     Task<long?> GetPgtoAgendaIdAsync(long? idPdv, long idPgto, CancellationToken ct) => Task.FromResult<long?>(null);
+    Task<long?> GetPdvPgtoIdAsync(long? idPdv, long idPgto, CancellationToken ct) => Task.FromResult<long?>(null);
     Task<long?> GetProdDptoIdAsync(long idProd, CancellationToken ct) => Task.FromResult<long?>(1);
 }
 
@@ -265,7 +277,8 @@ public static class DataSnapProtocolMapper
         long? idAgendaPgto = null,
         IReadOnlyDictionary<long, long>? prodDptoMap = null,
         IReadOnlyDictionary<long, long>? pgtoAgendaMap = null,
-        string? nroPedido = null)
+        string? nroPedido = null,
+        IReadOnlyDictionary<long, long>? pdvPgtoIdMap = null)
     {
         var canonical = NereusOrderMapper.MapFromLocalOrder(order);
         var idPedidoUpper = order.OperationUuid.Trim().ToUpperInvariant();
@@ -381,14 +394,17 @@ public static class DataSnapProtocolMapper
             long? effectiveAgenda = pgtoAgendaMap != null && pgtoAgendaMap.TryGetValue(p.IdPgto, out var ag)
                 ? ag
                 : idAgendaPgto;
+            long? effectivePdvPgtoId = pdvPgtoIdMap != null && pdvPgtoIdMap.TryGetValue(p.IdPgto, out var pdvPgtoVal)
+                ? pdvPgtoVal
+                : null;
             return new DataSnapVndPedidoPgtoItem(
                 IdPedidoPgto: CreateDeterministicUpperUuid($"{idPedidoUpper}:PGTO:{idx}:{p.IdPgto}"),
-                Sequencia: idx,
+                Sequencia: idx + 1,
                 IdPedido: idPedidoUpper,
                 IdEmp: canonical.IdEmp,
                 IdPdv: pdvOrigemStr,
                 IdPdvOrigem: pdvOrigemStr,
-                IdPdvPgto: null,
+                IdPdvPgto: effectivePdvPgtoId,
                 IdCliPadrao: canonical.IdCli,
                 IdPgto: p.IdPgto,
                 Parcelas: Math.Max(1, p.Parcelas),

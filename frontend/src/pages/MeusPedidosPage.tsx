@@ -6,6 +6,7 @@ import {
   ClipboardList,
   CreditCard,
   Eye,
+  Monitor,
   Package,
   RefreshCw,
   User,
@@ -56,7 +57,7 @@ export function MeusPedidosPage({ isOnline, onEditOrder }: MeusPedidosPageProps)
           <div>
             <h2 className="text-base font-extrabold">Meus Pedidos</h2>
             <p className="text-xs text-[var(--text-muted)]">
-              Consulte pedidos reais gravados no Nereus (ANSG) ou acompanhe a fila local pendente.
+              Consulte pedidos registrados no Nereus ou acompanhe sua fila de envio.
             </p>
           </div>
         </div>
@@ -78,7 +79,7 @@ export function MeusPedidosPage({ isOnline, onEditOrder }: MeusPedidosPageProps)
           Sem conexão com o servidor local para consultar pedidos no Nereus. Alterne para <strong>Fila Local / Pendentes</strong> para ver seus pedidos offline.
         </Card>
       ) : erpQuery.isLoading ? (
-        <BrandLoadingState message="Consultando pedidos reais em public.vnd_pedido..." />
+        <BrandLoadingState message="Consultando pedidos no Nereus..." />
       ) : erpQuery.isError ? (
         <Card className="p-6 text-center text-xs text-rose-400">
           {erpQuery.error instanceof Error ? erpQuery.error.message : 'Erro ao consultar pedidos no Nereus.'}
@@ -99,7 +100,9 @@ export function MeusPedidosPage({ isOnline, onEditOrder }: MeusPedidosPageProps)
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <p className="text-sm font-extrabold text-[#00C8FF]">
-                        Pedido #{ped.nroPedido || ped.idPedido.slice(0, 8)}
+                        {ped.nroPedido && ped.nroPedido.trim() !== '0'
+                          ? `Pedido Nº ${ped.nroPedido}`
+                          : 'Pedido sem numeração'}
                       </p>
                       <p className="mt-0.5 text-sm font-bold">{ped.clienteNome}</p>
                     </div>
@@ -114,12 +117,24 @@ export function MeusPedidosPage({ isOnline, onEditOrder }: MeusPedidosPageProps)
                   <div className="mt-3 grid grid-cols-2 gap-1.5 text-xs text-[var(--text-muted)]">
                     <p className="flex items-center gap-1.5 truncate">
                       <Building2 className="h-3.5 w-3.5 shrink-0 text-[#00C8FF]" />
-                      <span className="truncate">{ped.empresaNome} (#{ped.idEmp})</span>
+                      <span className="truncate">{ped.empresaNome}</span>
                     </p>
                     <p className="flex items-center gap-1.5 truncate">
                       <User className="h-3.5 w-3.5 shrink-0 text-[#7928FF]" />
-                      <span className="truncate">{ped.vendedorNome} (#{ped.idVen})</span>
+                      <span className="truncate">{ped.vendedorNome}</span>
                     </p>
+                    {ped.estacaoNome && (
+                      <p className="flex items-center gap-1.5 truncate">
+                        <Monitor className="h-3.5 w-3.5 shrink-0 text-[#00C8FF]" />
+                        <span className="truncate">{ped.estacaoNome}</span>
+                      </p>
+                    )}
+                    {ped.pagamentoResumo && (
+                      <p className="flex items-center gap-1.5 truncate">
+                        <CreditCard className="h-3.5 w-3.5 shrink-0 text-[#7928FF]" />
+                        <span className="truncate">{ped.pagamentoResumo}</span>
+                      </p>
+                    )}
                     <p className="flex items-center gap-1.5">
                       <Calendar className="h-3.5 w-3.5 shrink-0 text-[#00C8FF]" />
                       {new Date(`${ped.dtVenda}T00:00:00`).toLocaleDateString('pt-BR')}
@@ -176,10 +191,12 @@ export function MeusPedidosPage({ isOnline, onEditOrder }: MeusPedidosPageProps)
             <div className="mb-4 flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
               <div>
                 <h3 className="text-base font-extrabold">
-                  Pedido Nereus #{detailQuery.data?.cabecalho.nroPedido ?? '…'}
+                  {detailQuery.data?.cabecalho.nroPedido && detailQuery.data.cabecalho.nroPedido.trim() !== '0'
+                    ? `Pedido Nº ${detailQuery.data.cabecalho.nroPedido}`
+                    : 'Detalhes do Pedido'}
                 </h3>
                 <p className="text-xs text-[var(--text-muted)]">
-                  ID ERP: <span className="font-mono">{selectedId}</span>
+                  {detailQuery.data?.cabecalho.tipo ?? 'Pedido'} • {detailQuery.data?.cabecalho.status ?? ''}
                 </p>
               </div>
               <Button variant="ghost" size="icon" onClick={() => setSelectedId(null)}>
@@ -199,17 +216,21 @@ export function MeusPedidosPage({ isOnline, onEditOrder }: MeusPedidosPageProps)
               <div className="space-y-4 text-xs">
                 <div className="grid grid-cols-1 gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3 sm:grid-cols-2">
                   <p>
-                    <strong>Empresa:</strong> {detailQuery.data.cabecalho.empresaNome} (#{detailQuery.data.cabecalho.idEmp})
+                    <strong>Empresa:</strong> {detailQuery.data.cabecalho.empresaNome}
+                  </p>
+                  {detailQuery.data.cabecalho.estacaoNome && (
+                    <p>
+                      <strong>Estação:</strong> {detailQuery.data.cabecalho.estacaoNome}
+                    </p>
+                  )}
+                  <p>
+                    <strong>Situação:</strong> {detailQuery.data.cabecalho.status}
                   </p>
                   <p>
-                    <strong>Situação:</strong> {detailQuery.data.cabecalho.status}{' '}
-                    {detailQuery.data.cabecalho.situacao ? `(${detailQuery.data.cabecalho.situacao})` : ''}
+                    <strong>Cliente:</strong> {detailQuery.data.cabecalho.clienteNome}
                   </p>
                   <p>
-                    <strong>Cliente:</strong> {detailQuery.data.cabecalho.clienteNome} (#{detailQuery.data.cabecalho.idCli})
-                  </p>
-                  <p>
-                    <strong>Vendedor:</strong> {detailQuery.data.cabecalho.vendedorNome} (#{detailQuery.data.cabecalho.idVen})
+                    <strong>Vendedor:</strong> {detailQuery.data.cabecalho.vendedorNome}
                   </p>
                   <p>
                     <strong>Data/Hora:</strong>{' '}
@@ -257,7 +278,7 @@ export function MeusPedidosPage({ isOnline, onEditOrder }: MeusPedidosPageProps)
                   </h4>
                   <div className="space-y-1.5">
                     {detailQuery.data.pagamentos.length === 0 ? (
-                      <p className="text-[var(--text-muted)]">Nenhuma parcela registrada em vnd_pedido_pgto.</p>
+                      <p className="text-[var(--text-muted)]">Nenhum pagamento registrado.</p>
                     ) : (
                       detailQuery.data.pagamentos.map((pg) => (
                         <div

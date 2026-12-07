@@ -21,7 +21,8 @@ public sealed record NereusIntegrationResult(
     int? HttpStatusCode,
     long DurationMs,
     int AttemptsMade,
-    string PayloadJson);
+    string PayloadJson,
+    string? ReservedNroPedido = null);
 
 public interface INereusIntegrationAdapter
 {
@@ -62,6 +63,7 @@ public sealed class NereusIntegrationAdapter(
         var normalizedPgtos = OrderPaymentValidator.NormalizePayments(
             order.Pagamentos, order.IdPgto, order.PgtoDescricao, order.Parcelas, order.VrTotal);
         var pgtoAgendaMap = new Dictionary<long, long>();
+        var pdvPgtoIdMap = new Dictionary<long, long>();
         foreach (var pg in normalizedPgtos)
         {
             if (pg.IdPgto > 0 && !pgtoAgendaMap.ContainsKey(pg.IdPgto))
@@ -70,6 +72,12 @@ public sealed class NereusIntegrationAdapter(
                     ?? await FetchPgtoAgendaFromDataSnapAsync(dsCfgPre, erpCfg?.EstacaoId, pg.IdPgto, ct);
                 if (ag.HasValue && ag.Value > 0)
                     pgtoAgendaMap[pg.IdPgto] = ag.Value;
+            }
+            if (pg.IdPgto > 0 && !pdvPgtoIdMap.ContainsKey(pg.IdPgto))
+            {
+                var pdvPgtoId = await confirmationLookup.GetPdvPgtoIdAsync(erpCfg?.EstacaoId, pg.IdPgto, ct);
+                if (pdvPgtoId.HasValue && pdvPgtoId.Value > 0)
+                    pdvPgtoIdMap[pg.IdPgto] = pdvPgtoId.Value;
             }
         }
         long? idAgendaPgto = normalizedPgtos.FirstOrDefault() is { IdPgto: > 0 } firstPg
@@ -86,15 +94,19 @@ public sealed class NereusIntegrationAdapter(
                     prodDptoMap[item.IdProd] = dpto.Value;
             }
         }
-        if (order.IdVen <= 0)
+        if (order.IdEmp <= 0 || order.IdCli <= 0 || order.IdVen <= 0)
         {
+            var code = order.IdVen <= 0 ? "SELLER_LINK_REQUIRED" : "COMMERCIAL_IDENTITY_INVALID";
+            var msg = order.IdVen <= 0
+                ? "Usuário sem vendedor válido vinculado no Nereus. Regularize o vínculo do vendedor antes de finalizar a venda."
+                : "Identificação comercial incompleta (empresa ou cliente inválido). Revise o pedido antes de finalizar.";
             return new NereusIntegrationResult(
                 Accepted: false,
                 BlockedBySafetyFlag: false,
                 DuplicateReconciled: false,
                 Outcome: "REJECTED_BUSINESS",
-                Code: "SELLER_LINK_REQUIRED",
-                Message: "Usuário sem vendedor válido vinculado no Nereus. Regularize o vínculo do vendedor antes de finalizar a venda.",
+                Code: code,
+                Message: msg,
                 ErpPedidoId: null,
                 HttpStatusCode: StatusCodes.Status422UnprocessableEntity,
                 DurationMs: 0,
@@ -109,7 +121,8 @@ public sealed class NereusIntegrationAdapter(
             idPdvSelecionado: erpCfg?.PdvSelecionadoId,
             idAgendaPgto: idAgendaPgto,
             prodDptoMap: prodDptoMap,
-            pgtoAgendaMap: pgtoAgendaMap);
+            pgtoAgendaMap: pgtoAgendaMap,
+            pdvPgtoIdMap: pdvPgtoIdMap);
         var payloadJson = JsonSerializer.Serialize(dataSnapInvoke, JsonOpts);
         var sw = Stopwatch.StartNew();
 
@@ -173,29 +186,40 @@ public sealed class NereusIntegrationAdapter(
 
         // 3. Solicita numeração sequencial oficial ao Nereus via PRV_TB_PDV.GenNroPedido (TB_SEQUENCIA FOR UPDATE)
         // Nunca gera numeração paralela, nunca usa MAX+1 e nunca envia NRO_PEDIDO=0.
-        var (seqOk, officialNroPedido, seqErr, seqHttp) = await RequestOfficialOrderNumberAsync(
-            client, dsCfg, nativeTipo, order.IdEmp, timeoutSec, ct);
-        if (!seqOk || !DataSnapProtocolMapper.IsValidCommercialNumber(officialNroPedido))
+        // Em recuperação após falha de comunicação, reaproveita numeração oficial já reservada para este UUID.
+        string? officialNroPedido = null;
+        if (DataSnapProtocolMapper.IsValidCommercialNumber(order.ErpPedidoId)
+            && !Guid.TryParse(order.ErpPedidoId, out _))
         {
-            sw.Stop();
-            var msg = !string.IsNullOrWhiteSpace(seqErr)
-                ? $"Não foi possível obter a numeração oficial do pedido no Nereus: {seqErr}"
-                : "Não foi possível obter a numeração oficial do pedido no Nereus.";
-            logger.LogError(
-                "Falha ao obter numeração oficial via PRV_TB_PDV.GenNroPedido (Tipo={Tipo}, Emp={Emp}, UUID={Uuid}): {Err}",
-                nativeTipo, order.IdEmp, order.OperationUuid, msg);
-            return new NereusIntegrationResult(
-                Accepted: false,
-                BlockedBySafetyFlag: false,
-                DuplicateReconciled: false,
-                Outcome: "REJECTED_PROTOCOL",
-                Code: "NEREUS_SEQUENCE_ERROR",
-                Message: msg,
-                ErpPedidoId: null,
-                HttpStatusCode: seqHttp,
-                DurationMs: sw.ElapsedMilliseconds,
-                AttemptsMade: 0,
-                PayloadJson: payloadJson);
+            officialNroPedido = order.ErpPedidoId!.Trim();
+        }
+        else
+        {
+            var (seqOk, generatedNro, seqErr, seqHttp) = await RequestOfficialOrderNumberAsync(
+                client, dsCfg, nativeTipo, order.IdEmp, timeoutSec, ct);
+            if (!seqOk || !DataSnapProtocolMapper.IsValidCommercialNumber(generatedNro))
+            {
+                sw.Stop();
+                var msg = !string.IsNullOrWhiteSpace(seqErr)
+                    ? $"Não foi possível obter a numeração oficial do pedido no Nereus: {seqErr}"
+                    : "Não foi possível obter a numeração oficial do pedido no Nereus.";
+                logger.LogError(
+                    "Falha ao obter numeração oficial via PRV_TB_PDV.GenNroPedido (Tipo={Tipo}, Emp={Emp}, UUID={Uuid}): {Err}",
+                    nativeTipo, order.IdEmp, order.OperationUuid, msg);
+                return new NereusIntegrationResult(
+                    Accepted: false,
+                    BlockedBySafetyFlag: false,
+                    DuplicateReconciled: false,
+                    Outcome: "REJECTED_PROTOCOL",
+                    Code: "NEREUS_SEQUENCE_ERROR",
+                    Message: msg,
+                    ErpPedidoId: null,
+                    HttpStatusCode: seqHttp,
+                    DurationMs: sw.ElapsedMilliseconds,
+                    AttemptsMade: 0,
+                    PayloadJson: payloadJson);
+            }
+            officialNroPedido = generatedNro!.Trim();
         }
 
         dataSnapInvoke = DataSnapProtocolMapper.BuildProcPedidoInvoke(
@@ -205,7 +229,8 @@ public sealed class NereusIntegrationAdapter(
             idAgendaPgto: idAgendaPgto,
             prodDptoMap: prodDptoMap,
             pgtoAgendaMap: pgtoAgendaMap,
-            nroPedido: officialNroPedido);
+            nroPedido: officialNroPedido,
+            pdvPgtoIdMap: pdvPgtoIdMap);
         payloadJson = JsonSerializer.Serialize(dataSnapInvoke, JsonOpts);
 
         int attempt = 0;
@@ -281,29 +306,52 @@ public sealed class NereusIntegrationAdapter(
                         candidateId,
                         ct);
 
-                    if (!confirmation.ConfirmedInErp || string.IsNullOrWhiteSpace(confirmation.ErpPedidoId) || confirmation.SemNumeracao)
+                    if (!confirmation.ConfirmedInErp
+                        || string.IsNullOrWhiteSpace(confirmation.ErpPedidoId)
+                        || confirmation.SemNumeracao
+                        || confirmation.PendenciaFinanceira
+                        || !confirmation.TotaisConciliados
+                        || !confirmation.VinculoComercialValido
+                        || !confirmation.SituacaoCompativel)
                     {
                         sw.Stop();
+                        var failCode = confirmation.SemNumeracao
+                            ? "ERP_ORDER_NUMBER_ZERO"
+                            : confirmation.PendenciaFinanceira
+                                ? "ERP_FINANCIAL_PENDING"
+                                : !confirmation.TotaisConciliados
+                                    ? "ERP_TOTALS_MISMATCH"
+                                    : !confirmation.VinculoComercialValido
+                                        ? "ERP_COMMERCIAL_LINK_MISMATCH"
+                                        : !confirmation.SituacaoCompativel
+                                            ? "ERP_STATUS_INCOMPATIBLE"
+                                            : "ERP_CONFIRMATION_NOT_FOUND";
+                        var failMsg = confirmation.SemNumeracao
+                            ? "Pedido gravado sem numeração comercial válida no Nereus. Verifique na Gestão de Pedidos."
+                            : confirmation.PendenciaFinanceira
+                                ? "Pedido gravado no Nereus sem pagamento registrado."
+                                : !confirmation.TotaisConciliados
+                                    ? "Divergência entre totais de cabeçalho, itens e pagamentos no Nereus."
+                                    : "Aguardando confirmação do Nereus.";
                         return new NereusIntegrationResult(
                             Accepted: false,
                             BlockedBySafetyFlag: false,
                             DuplicateReconciled: false,
                             Outcome: "OUTCOME_UNKNOWN_NO_RETRY",
-                            Code: confirmation.SemNumeracao ? "ERP_ORDER_NUMBER_ZERO" : "ERP_CONFIRMATION_NOT_FOUND",
-                            Message: confirmation.SemNumeracao
-                                ? "Pedido gravado sem numeração comercial válida no Nereus. Verifique na Gestão de Pedidos."
-                                : "Aguardando confirmação do Nereus.",
+                            Code: failCode,
+                            Message: failMsg,
                             ErpPedidoId: null,
                             HttpStatusCode: statusCode,
                             DurationMs: sw.ElapsedMilliseconds,
                             AttemptsMade: attempt,
-                            PayloadJson: payloadJson);
+                            PayloadJson: payloadJson,
+                            ReservedNroPedido: officialNroPedido);
                     }
 
                     sw.Stop();
-                    var nroReal = !string.IsNullOrWhiteSpace(confirmation.NroPedido)
-                        ? confirmation.NroPedido
-                        : confirmation.ErpPedidoId;
+                    var nroReal = DataSnapProtocolMapper.IsValidCommercialNumber(confirmation.NroPedido)
+                        ? confirmation.NroPedido!.Trim()
+                        : officialNroPedido;
                     return new NereusIntegrationResult(
                         Accepted: true,
                         BlockedBySafetyFlag: false,
@@ -311,7 +359,7 @@ public sealed class NereusIntegrationAdapter(
                         Outcome: "CONFIRMED",
                         Code: "ERP_CONFIRMED",
                         Message: $"Pedido enviado com sucesso! Nº Nereus: {nroReal}.",
-                        ErpPedidoId: confirmation.ErpPedidoId,
+                        ErpPedidoId: nroReal,
                         HttpStatusCode: statusCode,
                         DurationMs: sw.ElapsedMilliseconds,
                         AttemptsMade: attempt,
@@ -437,7 +485,8 @@ public sealed class NereusIntegrationAdapter(
                     HttpStatusCode: statusCode,
                     DurationMs: sw.ElapsedMilliseconds,
                     AttemptsMade: attempt,
-                    PayloadJson: payloadJson);
+                    PayloadJson: payloadJson,
+                    ReservedNroPedido: officialNroPedido);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -460,9 +509,10 @@ public sealed class NereusIntegrationAdapter(
                     HttpStatusCode: StatusCodes.Status504GatewayTimeout,
                     DurationMs: sw.ElapsedMilliseconds,
                     AttemptsMade: attempt,
-                    PayloadJson: payloadJson);
+                    PayloadJson: payloadJson,
+                    ReservedNroPedido: officialNroPedido);
             }
-            catch (HttpRequestException ex)
+            catch (HttpRequestException)
             {
                 if (options.NereusIdempotencyVerified && attempt <= maxRetries)
                 {
@@ -483,7 +533,8 @@ public sealed class NereusIntegrationAdapter(
                     HttpStatusCode: StatusCodes.Status503ServiceUnavailable,
                     DurationMs: sw.ElapsedMilliseconds,
                     AttemptsMade: attempt,
-                    PayloadJson: payloadJson);
+                    PayloadJson: payloadJson,
+                    ReservedNroPedido: officialNroPedido);
             }
         }
 

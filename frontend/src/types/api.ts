@@ -132,6 +132,9 @@ export interface ErpPedidoResumo {
   vrDesconto: number;
   vrTotal: number;
   qtdeItens: number;
+  idPdv?: number | null;
+  estacaoNome?: string | null;
+  pagamentoResumo?: string | null;
 }
 
 export interface ErpPedidoItem {

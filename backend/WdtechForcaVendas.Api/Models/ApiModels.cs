@@ -150,7 +150,10 @@ public sealed record ErpPedidoResumoDto(
     string? Situacao,
     decimal VrDesconto,
     decimal VrTotal,
-    int QtdeItens);
+    int QtdeItens,
+    long? IdPdv = null,
+    string? EstacaoNome = null,
+    string? PagamentoResumo = null);
 
 public sealed record ErpPedidoItemDto(
     int Sequencia,

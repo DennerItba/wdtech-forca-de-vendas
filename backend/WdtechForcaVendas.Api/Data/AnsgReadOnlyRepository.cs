@@ -987,11 +987,21 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 vp.situacao,
                 COALESCE(vp.vr_desconto, 0),
                 COALESCE(vp.vr_total, 0),
-                COALESCE((SELECT COUNT(*) FROM public.vnd_pedido_prod p WHERE p.id_pedido = vp.id_pedido), 0)
+                COALESCE((SELECT COUNT(*) FROM public.vnd_pedido_prod p WHERE p.id_pedido = vp.id_pedido), 0),
+                vp.id_pdv,
+                CASE
+                    WHEN pdv.id_pdv IS NOT NULL THEN COALESCE(NULLIF(TRIM(pdv.ecf_nome_pc), ''), 'Estação ' || pdv.nro)
+                    ELSE NULL
+                END AS estacao_nome,
+                (SELECT string_agg(DISTINCT COALESCE(NULLIF(TRIM(fp.descricao), ''), 'Pgto #' || pg.id_pgto), ' + ')
+                   FROM public.vnd_pedido_pgto pg
+                   LEFT JOIN public.fn_pgto fp ON fp.id_pgto = pg.id_pgto
+                  WHERE pg.id_pedido = vp.id_pedido) AS pgto_resumo
             FROM public.vnd_pedido vp
             LEFT JOIN public.cg_emp emp ON emp.id_emp = vp.id_emp
             LEFT JOIN public.fn_pes cli ON cli.id_pes = vp.id_cli
             LEFT JOIN public.fn_pes ven ON ven.id_pes = vp.id_ven
+            LEFT JOIN public.tb_pdv pdv ON pdv.id_pdv = vp.id_pdv
             WHERE vp.id_emp = @idEmp
               AND COALESCE(vp.cnc, 'NAO') = 'NAO'
               AND (@idVen IS NULL OR vp.id_ven = @idVen)
@@ -1026,7 +1036,10 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     Situacao: r.IsDBNull(12) ? null : r.GetString(12),
                     VrDesconto: r.GetDecimal(13),
                     VrTotal: r.GetDecimal(14),
-                    QtdeItens: Convert.ToInt32(r.GetInt64(15))));
+                    QtdeItens: Convert.ToInt32(r.GetInt64(15)),
+                    IdPdv: r.IsDBNull(16) ? null : r.GetInt64(16),
+                    EstacaoNome: r.IsDBNull(17) ? null : r.GetString(17),
+                    PagamentoResumo: r.IsDBNull(18) ? null : r.GetString(18)));
             }
         }
 
@@ -1060,11 +1073,17 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 COALESCE(vp.status, 'ABERTO'),
                 vp.situacao,
                 COALESCE(vp.vr_desconto, 0),
-                COALESCE(vp.vr_total, 0)
+                COALESCE(vp.vr_total, 0),
+                vp.id_pdv,
+                CASE
+                    WHEN pdv.id_pdv IS NOT NULL THEN COALESCE(NULLIF(TRIM(pdv.ecf_nome_pc), ''), 'Estação ' || pdv.nro)
+                    ELSE NULL
+                END AS estacao_nome
             FROM public.vnd_pedido vp
             LEFT JOIN public.cg_emp emp ON emp.id_emp = vp.id_emp
             LEFT JOIN public.fn_pes cli ON cli.id_pes = vp.id_cli
             LEFT JOIN public.fn_pes ven ON ven.id_pes = vp.id_ven
+            LEFT JOIN public.tb_pdv pdv ON pdv.id_pdv = vp.id_pdv
             WHERE vp.id_pedido = @idPedido
               AND vp.id_emp = @idEmp
               AND (@idVen IS NULL OR vp.id_ven = @idVen)
@@ -1085,7 +1104,9 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     r.GetInt64(4), r.GetString(5), r.GetInt64(6), r.GetString(7),
                     DateOnly.FromDateTime(r.GetDateTime(8)), r.IsDBNull(9) ? null : r.GetString(9),
                     r.GetString(10), r.GetString(11), r.IsDBNull(12) ? null : r.GetString(12),
-                    r.GetDecimal(13), r.GetDecimal(14), 0);
+                    r.GetDecimal(13), r.GetDecimal(14), 0,
+                    r.IsDBNull(15) ? null : r.GetInt64(15),
+                    r.IsDBNull(16) ? null : r.GetString(16));
             }
         }
 
@@ -1469,13 +1490,18 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                              FROM public.fn_pes_tipo pt
                             WHERE pt.id_pes = p.id_pes
                               AND pt.tipo = 'CLI'
-                       ) AS is_cli
+                       ) AS is_cli,
+                       p.cpf,
+                       p.cnpj,
+                       p.tipo_fj
                   FROM public.fn_pes p
                   LEFT JOIN public.fn_pes_fin f ON f.id_pes = p.id_pes AND f.id_emp = @idEmp
                  WHERE p.id_pes = @idCli
                  LIMIT 1;
                 """;
             decimal? limiteCredito = null;
+            string? cliCpf = null;
+            string? cliCnpj = null;
             await using (var cmd = new NpgsqlCommand(cliSql, conn, tx))
             {
                 cmd.Parameters.AddWithValue("@idEmp", idEmp);
@@ -1488,6 +1514,8 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 else
                 {
                     var isCli = !r.IsDBNull(5) && r.GetBoolean(5);
+                    cliCpf = r.IsDBNull(6) ? null : r.GetString(6);
+                    cliCnpj = r.IsDBNull(7) ? null : r.GetString(7);
                     if (!isCli)
                     {
                         issues.Add(new OrderValidationIssueDto("ERROR", "CLIENT_NOT_CLASSIFIED_CLI",
@@ -1505,14 +1533,21 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 }
             }
 
-            // Carrega parâmetros comerciais nativos da empresa no Nereus (cg_emp_par)
+            // Carrega parâmetros comerciais e fiscais nativos da empresa no Nereus (cg_emp_par)
             const string rulesSql = """
-                SELECT pdv_vnd_prod_negativo_pedido, pdv_vnd_prod_negativo
+                SELECT pdv_vnd_prod_negativo_pedido,
+                       pdv_vnd_prod_negativo,
+                       COALESCE(pdv_vnd_dcto_total, 0),
+                       COALESCE(nfc_vr_max_sem_identificacao, 0),
+                       COALESCE(nfc_vr_limite_total, 0)
                   FROM public.cg_emp_par
                  WHERE id_emp = @idEmp
                  LIMIT 1;
                 """;
             NereusCompanyCommercialRules companyRules;
+            decimal maxDescontoTotalPct = 0m;
+            decimal nfcMaxSemIdentificacao = 0m;
+            decimal nfcLimiteTotal = 0m;
             await using (var rulesCmd = new NpgsqlCommand(rulesSql, conn, tx))
             {
                 rulesCmd.Parameters.AddWithValue("@idEmp", idEmp);
@@ -1521,6 +1556,9 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 {
                     var rawPed = rr.IsDBNull(0) ? null : rr.GetString(0);
                     var rawPdv = rr.IsDBNull(1) ? null : rr.GetString(1);
+                    maxDescontoTotalPct = rr.IsDBNull(2) ? 0m : rr.GetDecimal(2);
+                    nfcMaxSemIdentificacao = rr.IsDBNull(3) ? 0m : rr.GetDecimal(3);
+                    nfcLimiteTotal = rr.IsDBNull(4) ? 0m : rr.GetDecimal(4);
                     var pol = NereusCommercialRulesEngine.ParseNegativeStockPolicy(rawPed, rawPdv);
                     companyRules = new NereusCompanyCommercialRules(idEmp, rawPed, rawPdv, pol, true);
                 }
@@ -1633,14 +1671,73 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             }
 
             var totalLiquido = Math.Max(0m, OrderPaymentValidator.RoundMoney(subtotal - descontoTotal));
+            var perDescontoTotal = subtotal > 0m ? Math.Round((descontoTotal / subtotal) * 100m, 2) : 0m;
+            if (!req.SalvarComoRascunho && maxDescontoTotalPct > 0m && perDescontoTotal > maxDescontoTotalPct)
+            {
+                var hasTotalApproval = verifiedApproval is not null
+                    && string.Equals(verifiedApproval.OperationUuid, req.OperationUuid.Trim(), StringComparison.OrdinalIgnoreCase)
+                    && perDescontoTotal <= verifiedApproval.MaxApprovedDiscountPct;
+                if (!hasTotalApproval)
+                {
+                    requiresManager = true;
+                    issues.Add(new OrderValidationIssueDto("ERROR", "ORDER_DISCOUNT_LIMIT_EXCEEDED",
+                        $"Desconto total de {perDescontoTotal:N2}% excede o limite máximo da empresa ({maxDescontoTotalPct:N2}%). Solicite liberação gerencial."));
+                }
+            }
+
             if (limiteCredito.HasValue && limiteCredito.Value > 0 && totalLiquido > limiteCredito.Value)
             {
                 issues.Add(new OrderValidationIssueDto("WARNING", "CREDIT_LIMIT_WARNING",
                     $"Valor do pedido (R$ {totalLiquido:N2}) supera o limite de crédito convênio cadastrado (R$ {limiteCredito.Value:N2})."));
             }
 
-            // Validação obrigatória de fechamento financeiro (somente para VENDA/PEDIDO; ORÇAMENTO e RASCUNHO separados)
+            // Validação de elegibilidade fiscal (NF-e / NFC-e) conforme parâmetros do Nereus
+            var docDigits = new string((!string.IsNullOrWhiteSpace(cliCnpj) ? cliCnpj : cliCpf ?? string.Empty).Where(char.IsDigit).ToArray());
+            var nativeTipoReq = DataSnapProtocolMapper.ResolveNativeOrderType(req.Tipo);
+            if (!req.SalvarComoRascunho && !string.Equals(nativeTipoReq, "ORC", StringComparison.OrdinalIgnoreCase))
+            {
+                if (nfcMaxSemIdentificacao > 0m && totalLiquido > nfcMaxSemIdentificacao && docDigits.Length == 0)
+                {
+                    issues.Add(new OrderValidationIssueDto("ERROR", "FISCAL_CLIENT_DOC_REQUIRED",
+                        $"Para vendas acima de R$ {nfcMaxSemIdentificacao:N2}, o cliente precisa ter CPF ou CNPJ cadastrado para emissão fiscal (NF-e/NFC-e)."));
+                }
+                else if (docDigits.Length > 0 && docDigits.Length != 11 && docDigits.Length != 14)
+                {
+                    issues.Add(new OrderValidationIssueDto("WARNING", "FISCAL_CLIENT_DOC_INVALID",
+                        $"Documento fiscal do cliente ({docDigits}) possui quantidade de dígitos fora do padrão CPF (11) ou CNPJ (14). Verifique antes da emissão fiscal."));
+                }
+
+                if (nfcLimiteTotal > 0m && totalLiquido > nfcLimiteTotal)
+                {
+                    issues.Add(new OrderValidationIssueDto("WARNING", "FISCAL_NFCE_LIMIT_EXCEEDED",
+                        $"Valor da venda (R$ {totalLiquido:N2}) excede o limite de NFC-e (R$ {nfcLimiteTotal:N2}); importe este pedido como NF-e no Nereus."));
+                }
+            }
+
+            // Validação obrigatória da estação/PDV ativa para a empresa no Nereus
             var configuredEstacaoId = localDb.GetErpConfig().EstacaoId;
+            if (!req.SalvarComoRascunho && configuredEstacaoId.HasValue && configuredEstacaoId.Value > 0)
+            {
+                const string pdvCheckSql = """
+                    SELECT 1
+                      FROM public.tb_pdv
+                     WHERE id_pdv = @idPdv
+                       AND id_emp = @idEmp
+                       AND COALESCE(UPPER(ativo), 'NAO') = 'SIM'
+                     LIMIT 1;
+                    """;
+                await using var pdvCmd = new NpgsqlCommand(pdvCheckSql, conn, tx);
+                pdvCmd.Parameters.AddWithValue("@idPdv", configuredEstacaoId.Value);
+                pdvCmd.Parameters.AddWithValue("@idEmp", idEmp);
+                var pdvOk = await pdvCmd.ExecuteScalarAsync(ct);
+                if (pdvOk is null or DBNull)
+                {
+                    issues.Add(new OrderValidationIssueDto("ERROR", "STATION_INVALID_OR_INACTIVE",
+                        $"A estação/PDV configurada (#{configuredEstacaoId.Value}) está inativa ou não pertence à empresa #{idEmp}."));
+                }
+            }
+
+            // Validação obrigatória de fechamento financeiro (somente para VENDA/PEDIDO; ORÇAMENTO e RASCUNHO separados)
             var authorizedPdvPayments = configuredEstacaoId.HasValue && configuredEstacaoId.Value > 0
                 ? await GetFormasPagamentoAsync(ct, configuredEstacaoId.Value)
                 : Array.Empty<FormaPagamentoDto>();
@@ -1753,10 +1850,40 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
             await using var _c = conn;
             await using var _t = tx;
             const string sql = """
-                SELECT id_agenda
+                SELECT id_agenda_vnd
                   FROM public.tb_pdv_pgto
                  WHERE id_pgto = @idPgto
-                   AND id_agenda IS NOT NULL
+                   AND id_agenda_vnd IS NOT NULL
+                   AND COALESCE(UPPER(ativo), 'SIM') = 'SIM'
+                   AND (@idPdv IS NULL OR id_pdv = @idPdv)
+                 ORDER BY id_pdv_pgto ASC
+                 LIMIT 1;
+                """;
+            await using var cmd = new NpgsqlCommand(sql, conn, tx);
+            cmd.Parameters.AddWithValue("@idPgto", idPgto);
+            AddNullableBigInt(cmd, "@idPdv", idPdv);
+            var val = await cmd.ExecuteScalarAsync(ct);
+            await tx.CommitAsync(ct);
+            return val is null or DBNull ? null : Convert.ToInt64(val);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<long?> GetPdvPgtoIdAsync(long? idPdv, long idPgto, CancellationToken ct)
+    {
+        try
+        {
+            var (conn, tx) = await OpenReadOnlyAsync(ct);
+            await using var _c = conn;
+            await using var _t = tx;
+            const string sql = """
+                SELECT id_pdv_pgto
+                  FROM public.tb_pdv_pgto
+                 WHERE id_pgto = @idPgto
+                   AND COALESCE(UPPER(ativo), 'SIM') = 'SIM'
                    AND (@idPdv IS NULL OR id_pdv = @idPdv)
                  ORDER BY id_pdv_pgto ASC
                  LIMIT 1;
@@ -1791,7 +1918,15 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                        vp.nro_pedido,
                        vp.status,
                        COALESCE(vp.tipo, 'PRE'),
+                       vp.situacao,
+                       COALESCE(vp.cnc, 'NAO'),
+                       COALESCE(vp.vr_total, 0),
+                       COALESCE(vp.vr_troco, 0),
+                       vp.id_emp,
+                       vp.id_pdv,
+                       vp.id_ven,
                        (SELECT COUNT(*) FROM public.vnd_pedido_prod vpp WHERE vpp.id_pedido = vp.id_pedido AND vpp.id_emp = vp.id_emp) AS qtd_itens,
+                       COALESCE((SELECT SUM(vpp.vr_total) FROM public.vnd_pedido_prod vpp WHERE vpp.id_pedido = vp.id_pedido AND vpp.id_emp = vp.id_emp), 0) AS soma_itens,
                        (SELECT COUNT(*) FROM public.vnd_pedido_pgto vpg WHERE vpg.id_pedido = vp.id_pedido AND vpg.id_emp = vp.id_emp) AS qtd_pgtos,
                        COALESCE((SELECT SUM(vpg.vr_pgto) FROM public.vnd_pedido_pgto vpg WHERE vpg.id_pedido = vp.id_pedido AND vpg.id_emp = vp.id_emp), 0) AS soma_pgtos
                   FROM public.vnd_pedido vp
@@ -1817,15 +1952,35 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                 var nro = r.IsDBNull(1) ? null : r.GetString(1);
                 var st = r.IsDBNull(2) ? null : r.GetString(2);
                 var tipo = r.IsDBNull(3) ? "PRE" : r.GetString(3);
-                var qtdItens = Convert.ToInt32(r.GetInt64(4));
-                var qtdPgtos = Convert.ToInt32(r.GetInt64(5));
-                var somaPgtos = r.GetDecimal(6);
-                var pendenciaFin = !string.Equals(tipo, "ORC", StringComparison.OrdinalIgnoreCase) && qtdPgtos == 0;
+                var situacao = r.IsDBNull(4) ? null : r.GetString(4);
+                var cnc = r.IsDBNull(5) ? "NAO" : r.GetString(5);
+                var headerTotal = r.GetDecimal(6);
+                var trocoTotal = r.GetDecimal(7);
+                var idEmpRow = r.GetInt64(8);
+                var idPdvRow = r.IsDBNull(9) ? 0L : r.GetInt64(9);
+                var idVenRow = r.IsDBNull(10) ? 0L : r.GetInt64(10);
+                var qtdItens = Convert.ToInt32(r.GetInt64(11));
+                var somaItens = r.GetDecimal(12);
+                var qtdPgtos = Convert.ToInt32(r.GetInt64(13));
+                var somaPgtos = r.GetDecimal(14);
+
+                var isOrc = string.Equals(tipo, "ORC", StringComparison.OrdinalIgnoreCase);
+                var pendenciaFin = !isOrc && qtdPgtos == 0;
                 var semNumeracao = !DataSnapProtocolMapper.IsValidCommercialNumber(nro);
+                var itensConciliados = qtdItens > 0 && Math.Abs(headerTotal - somaItens) <= 0.05m;
+                var pgtosConciliados = isOrc || (qtdPgtos > 0 && somaPgtos + 0.05m >= headerTotal && Math.Abs((somaPgtos - trocoTotal) - headerTotal) <= 0.05m);
+                var totaisConciliados = itensConciliados && pgtosConciliados;
+                var vinculoComercialValido = idEmpRow == idEmp && idPdvRow > 0 && idVenRow > 0;
+                var situacaoCompativel = !string.Equals(cnc, "SIM", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(st, "ABORTADO", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(st, "CANCELADO", StringComparison.OrdinalIgnoreCase)
+                    && (string.Equals(situacao, "PROCESSADO", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(situacao, "PRONTO", StringComparison.OrdinalIgnoreCase));
+
                 await r.CloseAsync();
                 await tx.CommitAsync(ct);
                 return new ErpOrderConfirmation(
-                    ConfirmedInErp: !pendenciaFin && qtdItens > 0,
+                    ConfirmedInErp: !semNumeracao && !pendenciaFin && qtdItens > 0 && totaisConciliados && vinculoComercialValido && situacaoCompativel,
                     ErpPedidoId: idPedido,
                     NroPedido: nro,
                     ErpStatus: st,
@@ -1833,7 +1988,18 @@ public sealed class AnsgReadOnlyRepository(LocalOperationalDb localDb, AppOption
                     PagamentosCount: qtdPgtos,
                     PagamentosTotal: somaPgtos,
                     PendenciaFinanceira: pendenciaFin,
-                    SemNumeracao: semNumeracao);
+                    SemNumeracao: semNumeracao,
+                    HeaderTotal: headerTotal,
+                    ItemsTotal: somaItens,
+                    TrocoTotal: trocoTotal,
+                    IdEmp: idEmpRow,
+                    IdPdv: idPdvRow,
+                    IdVen: idVenRow,
+                    Situacao: situacao,
+                    Cnc: cnc,
+                    TotaisConciliados: totaisConciliados,
+                    VinculoComercialValido: vinculoComercialValido,
+                    SituacaoCompativel: situacaoCompativel);
             }
 
             await r.CloseAsync();

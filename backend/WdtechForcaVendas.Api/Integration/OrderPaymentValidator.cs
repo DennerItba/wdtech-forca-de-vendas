@@ -52,7 +52,8 @@ public static class OrderPaymentValidator
     {
         var issues = new List<OrderValidationIssueDto>();
         var totalRounded = RoundMoney(totalVenda);
-        var isOrcamento = string.Equals(tipoPedido?.Trim(), "ORCAMENTO", StringComparison.OrdinalIgnoreCase);
+        var nativeTipo = DataSnapProtocolMapper.ResolveNativeOrderType(tipoPedido);
+        var isOrcamento = string.Equals(nativeTipo, "ORC", StringComparison.OrdinalIgnoreCase);
 
         // Fluxo de orçamento ou rascunho não exige fechamento financeiro obrigatório
         if (isOrcamento || isDraft)
@@ -149,6 +150,24 @@ public static class OrderPaymentValidator
                         "ERROR",
                         "MIN_INSTALLMENT_VALUE",
                         $"Valor da parcela ({valorParcela:C2}) em {forma.Descricao} é inferior ao mínimo permitido ({forma.ValorMinParcela:C2})."));
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(pgto.PrimeiroVencimento))
+            {
+                if (!DateOnly.TryParse(pgto.PrimeiroVencimento, out var venc))
+                {
+                    issues.Add(new OrderValidationIssueDto(
+                        "ERROR",
+                        "INVALID_DUE_DATE",
+                        $"Data de vencimento inválida ({pgto.PrimeiroVencimento}) para {forma.Descricao}."));
+                }
+                else if (venc < DateOnly.FromDateTime(DateTime.Today))
+                {
+                    issues.Add(new OrderValidationIssueDto(
+                        "ERROR",
+                        "PAST_DUE_DATE",
+                        $"Primeiro vencimento ({venc:dd/MM/yyyy}) em {forma.Descricao} não pode ser anterior à data atual."));
                 }
             }
         }
