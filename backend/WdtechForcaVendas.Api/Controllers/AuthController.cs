@@ -50,10 +50,14 @@ public sealed class AuthController(
 
         var isPrivileged = user.Role is "Admin" or "Gerente";
         var effectiveNome = user.Nome;
-        if (!isPrivileged && ansgRepo is not null)
+        if (!isPrivileged)
         {
+            if (ansgRepo is null)
+                return StatusCode(503, new { message = "Não foi possível validar o vendedor no Nereus. Tente novamente." });
             var (checkedErp, isActiveSeller, activeSellerName) = await ansgRepo.ValidateActiveSellerAsync(user.IdVen, ct);
-            if (user.IdVen <= 0 || (checkedErp && !isActiveSeller))
+            if (!checkedErp)
+                return StatusCode(503, new { message = "Nereus indisponível para validar seu acesso. Tente novamente." });
+            if (user.IdVen <= 0 || !isActiveSeller)
             {
                 localDb.AddAudit(user.Username, user.Role, user.IdEmp, user.IdVen, "LOGIN_INACTIVE_SELLER", "auth",
                     "Login bloqueado: vendedor inativo ou sem vínculo ativo no Nereus (ID_TIPO_SITUACAO = 4).");
