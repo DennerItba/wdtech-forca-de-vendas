@@ -19,7 +19,7 @@ import {
 import { BrandLogo, BrandSplashScreen } from '@/components/BrandLogo';
 import { CartPanel } from '@/components/CartPanel';
 import { Badge, Button } from '@/components/ui/primitives';
-import { api, clearSession, getStoredToken, getStoredUser } from '@/lib/api';
+import { api, checkServerConnection, clearSession, getStoredToken, getStoredUser } from '@/lib/api';
 import {
   cacheCatalogSnapshot,
   loadCartFromIdb,
@@ -139,16 +139,49 @@ export default function App() {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
 
+  // Wi-Fi/4G alone does not mean the WDTECH server is reachable.
+  // Only probe the current origin/configured server; do not replay writes
+  // or switch the origin of IndexedDB orders.
   useEffect(() => {
-    const onOnline = () => setIsOnline(true);
-    const onOffline = () => setIsOnline(false);
-    window.addEventListener('online', onOnline);
-    window.addEventListener('offline', onOffline);
-    return () => {
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('offline', onOffline);
+    let active = true;
+    let pending: AbortController | null = null;
+    const probe = () => {
+      pending?.abort();
+      if (!navigator.onLine) {
+        setIsOnline(false);
+        return;
+      }
+      const controller = new AbortController();
+      pending = controller;
+      void checkServerConnection(controller.signal).then(available => {
+        if (active && !controller.signal.aborted) setIsOnline(available);
+      });
     };
-  }, []);
+    const onOffline = () => {
+      pending?.abort();
+      setIsOnline(false);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') probe();
+    };
+    probe();
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') probe();
+    }, 30_000);
+    window.addEventListener('online', probe);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('focus', probe);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      active = false;
+      pending?.abort();
+      window.clearInterval(interval);
+      window.removeEventListener('online', probe);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('focus', probe);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [user]);
 
   useEffect(() => {
     let cancelled = false;
