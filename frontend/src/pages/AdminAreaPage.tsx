@@ -6,7 +6,7 @@ import { IntegracoesMonitorPage } from '@/pages/IntegracoesMonitorPage';
 
 type AdminSubTab = 'monitor' | 'config';
 
-export function AdminAreaPage() {
+export function AdminAreaPage({ onAccount }: { onAccount: () => void }) {
   const [subTab, setSubTab] = useState<AdminSubTab>('config');
 
   return (
@@ -48,6 +48,7 @@ export function AdminAreaPage() {
             <Activity className="h-3.5 w-3.5" />
             Monitor Nereus
           </button>
+          <button type="button" onClick={onAccount} className="rounded-xl bg-white/10 px-3.5 py-2 text-xs font-semibold text-[#E8EDF5]/80 hover:bg-white/15">Usuário e senha</button>
           <Badge tone="blue">Acesso Restrito</Badge>
         </div>
       </Card>
