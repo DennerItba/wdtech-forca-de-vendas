@@ -29,6 +29,7 @@ import {
   setOfflineUserScope,
 } from '@/lib/indexedDb';
 import { generateUuid } from '@/lib/utils';
+import { AccountSettingsPage } from '@/pages/AccountSettingsPage';
 import { AdminAreaPage } from '@/pages/AdminAreaPage';
 import { ClientesPage } from '@/pages/ClientesPage';
 import { DashboardPage } from '@/pages/DashboardPage';
@@ -54,7 +55,8 @@ type TabKey =
   | 'sincronizacao'
   | 'carrinho'
   | 'admin-area'
-  | 'sobre';
+  | 'sobre'
+  | 'conta';
 
 function resolveStrictOrderType(tipo?: string | null): NativeOrderType | null {
   const t = (tipo || '').trim().toUpperCase();
@@ -712,6 +714,12 @@ export default function App() {
                       <span>Sobre o Aplicativo</span>
                     </button>
 
+                    <button type="button" onClick={() => { setTab('conta'); setUserMenuOpen(false); }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 hover:bg-white/10 cursor-pointer">
+                      <Shield className="h-4 w-4 text-[#00C8FF]" />
+                      <span>Alterar usuário e senha</span>
+                    </button>
+
                     {isPrivileged && (
                       <button
                         type="button"
@@ -859,6 +867,14 @@ export default function App() {
           {tab === 'admin-area' && isPrivileged && <AdminAreaPage />}
 
           {tab === 'sobre' && <SobrePage user={user} isOnline={isOnline} />}
+          {tab === 'conta' && <AccountSettingsPage user={user} onBack={() => setTab('meus-pedidos')}
+            onRelogin={() => {
+              clearSession();
+              qc.clear();
+              setSessionNotice('Credenciais atualizadas. Entre novamente.');
+              setUser(null);
+              setTab('meus-pedidos');
+            }} />}
         </main>
       </div>
 
