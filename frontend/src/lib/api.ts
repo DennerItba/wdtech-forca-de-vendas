@@ -193,6 +193,9 @@ export const api = {
 
   listAppUsers: () => apiFetch<UserProfile[]>('/api/auth/usuarios'),
 
+  createSellerUser: (payload: { idVen: number; username: string; password: string; currentPassword: string }) =>
+    apiFetch<{ message: string }>('/api/auth/usuarios', { method: 'POST', body: JSON.stringify(payload) }),
+
   changeCredentials: (payload: { userId?: number; currentPassword: string; username: string; newPassword?: string }) =>
     apiFetch<{ message: string; requiresLogin: boolean }>('/api/auth/credenciais', {
       method: 'PUT',
