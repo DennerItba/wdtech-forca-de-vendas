@@ -1,7 +1,7 @@
 name: WDTECH validation
 on:
   push:
-    branches: [main, wdtech-admin-connectivity]
+    branches: [main, wdtech-admin-connectivity, wdtech-login-vendedor]
     paths:
       - 'backend/**'
       - 'frontend/**'
