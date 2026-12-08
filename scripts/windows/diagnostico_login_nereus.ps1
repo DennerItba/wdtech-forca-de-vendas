@@ -12,7 +12,7 @@ $psqlCmd = Get-Command psql.exe -ErrorAction SilentlyContinue | Select-Object -F
 if ($psqlCmd) { $psql = $psqlCmd.Source }
 else {
     $found = Get-ChildItem 'C:\Program Files\PostgreSQL\*\bin\psql.exe' -File -ErrorAction SilentlyContinue |
-        Sort-Object { [version]$_.VersionInfo.ProductVersion } -Descending | Select-Object -First 1
+        Sort-Object { if ($_.FullName -match 'PostgreSQL\\(\d+)\\') { [int]$Matches[1] } else { 0 } } -Descending | Select-Object -First 1
     if (-not $found) { throw 'psql.exe nao encontrado. Informe o caminho do PostgreSQL ao suporte.' }
     $psql = $found.FullName
 }
@@ -23,15 +23,15 @@ $sql = @'
 \pset footer off
 BEGIN TRANSACTION READ ONLY;
 SET LOCAL statement_timeout = '15s';
-\echo === 1. BANCO E VERSAO ===
+\qecho === 1. BANCO E VERSAO ===
 SELECT current_database() AS banco, current_setting('server_version') AS versao;
-\echo === 2. ESTRUTURA DE USUARIOS E RELACIONAMENTOS (SEM REGISTROS) ===
+\qecho === 2. ESTRUTURA DE USUARIOS E RELACIONAMENTOS (SEM REGISTROS) ===
 SELECT table_schema, table_name, ordinal_position, column_name, data_type, is_nullable
 FROM information_schema.columns
 WHERE table_schema NOT IN ('pg_catalog','information_schema')
   AND (table_name ~* '^seg_' OR table_name ~* '(^|_)(usr|usuario|usuarios|login|vendedor)(_|$)')
 ORDER BY table_schema, table_name, ordinal_position;
-\echo === 3. CHAVES E RELACIONAMENTOS (SEM REGISTROS) ===
+\qecho === 3. CHAVES E RELACIONAMENTOS (SEM REGISTROS) ===
 SELECT n.nspname AS esquema, c.relname AS tabela, co.contype AS tipo,
        pg_catalog.pg_get_constraintdef(co.oid, true) AS definicao
 FROM pg_catalog.pg_constraint co
@@ -41,7 +41,7 @@ WHERE n.nspname NOT IN ('pg_catalog','information_schema')
   AND co.contype IN ('p','u','f')
   AND (c.relname ~* '^seg_' OR c.relname ~* '(^|_)(usr|usuario|usuarios|login)(_|$)')
 ORDER BY 1,2,3;
-\echo === 4. ASSINATURAS DE ROTINAS CANDIDATAS (NAO EXECUTADAS) ===
+\qecho === 4. ASSINATURAS DE ROTINAS CANDIDATAS (NAO EXECUTADAS) ===
 SELECT n.nspname AS esquema, p.proname AS rotina,
        pg_catalog.pg_get_function_identity_arguments(p.oid) AS argumentos,
        pg_catalog.pg_get_function_result(p.oid) AS retorno,
@@ -53,11 +53,11 @@ WHERE n.nspname NOT IN ('pg_catalog','information_schema')
   AND p.prokind IN ('f','p')
   AND (p.proname ~* '(autent|auth|login|logon|senha|password|passwd|usuario|seg_usr|valid.*usr|check.*usr)')
 ORDER BY 1,2,3;
-\echo === 5. EXTENSOES RELACIONADAS ===
+\qecho === 5. EXTENSOES RELACIONADAS ===
 SELECT extname, extversion FROM pg_catalog.pg_extension
 WHERE extname IN ('pgcrypto','uuid-ossp');
 ROLLBACK;
-\echo === FIM: NENHUM REGISTRO DE USUARIO CONSULTADO ===
+\qecho === FIM: NENHUM REGISTRO DE USUARIO CONSULTADO ===
 '@
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('wdtech_auth_' + [guid]::NewGuid().ToString('N') + '.sql')
 try {
