@@ -39,7 +39,7 @@
 
 ## 4. Primeiro Acesso e Operação Diária
 1. Faça login com seu usuário e senha do aplicativo.
-2. Na tela **Força de Vendas**, confirme a empresa identificada automaticamente, selecione seu nome na lista de **vendedores ativos** e toque em **Entrar**.
+2. Para contas de vendedor, o vínculo ativo é validado no Nereus no login, a empresa e o vendedor são identificados automaticamente e o aplicativo abre Vendas sem segunda seleção. Admin/Gerente conservam a seleção explícita para operação comercial e acesso administrativo. As credenciais são do WDTECH, cadastradas pelo administrador com vínculo ao Nereus; não são a senha do ERP. Um novo login de vendedor requer acesso ao Nereus; uma sessão existente pode trabalhar offline conforme a carga local.
 3. Utilize os três módulos principais: **Clientes**, **Produtos** e **Vendas**.
 4. **Operação offline:** caso fique sem internet, o pedido é salvo com segurança no aparelho e pode ser sincronizado ao Nereus assim que a conexão voltar, sem duplicidade.
 5. **Compartilhamento:** após finalizar ou ao abrir um pedido, utilize **WhatsApp**, **PDF / Imprimir**.
