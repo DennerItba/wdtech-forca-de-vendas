@@ -191,6 +191,14 @@ export const api = {
 
   me: () => apiFetch<UserProfile>('/api/auth/me'),
 
+  listAppUsers: () => apiFetch<UserProfile[]>('/api/auth/usuarios'),
+
+  changeCredentials: (payload: { userId?: number; currentPassword: string; username: string; newPassword?: string }) =>
+    apiFetch<{ message: string; requiresLogin: boolean }>('/api/auth/credenciais', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
   liberarDesconto: (
     username: string,
     password: string,
