@@ -194,15 +194,14 @@ export default function App() {
     setSelectedSellerId('');
     setCartLoadError(false);
     setCartReady(false);
+    setCart(createEmptyCart());
     setCompanyCache('');
     setOfflineVendedores([]);
     if (!user) return;
     try { setCompanyCache(localStorage.getItem('wdtech:company:' + user.idEmp + ':' + user.id) || ''); } catch { /* ignore */ }
     const timeout = window.setTimeout(() => {
-      if (!cancelled) {
-        setCartReady(true);
-      }
-    }, 2500);
+      if (!cancelled) setCartLoadError(true);
+    }, 5000);
     loadCartFromIdb().then(saved => {
       window.clearTimeout(timeout);
       if (cancelled) return;
@@ -217,8 +216,8 @@ export default function App() {
     }).catch(() => {
       window.clearTimeout(timeout);
       if (!cancelled) {
-        setCartLoadError(false);
-        setCartReady(true);
+        setCartLoadError(true);
+        setCartReady(false);
       }
     });
     return () => { cancelled = true; window.clearTimeout(timeout); };
@@ -295,9 +294,25 @@ export default function App() {
     .filter(v => canChooseSeller || v.idVen === user?.idVen);
   const sellerOptions = vendedores
     .slice().sort((a,b) => a.nome.localeCompare(b.nome, 'pt-BR'));
-  const sessionSeller = vendedores.find(v => v.idVen === confirmedSeller);
+  // Vendedor comum entra exclusivamente com o vínculo da sua própria conta.
+  // Admin/Gerente mantêm seleção explícita para operar em nome de vendedores autorizados.
+  const sessionSeller = vendedores.find(v => v.idVen === (canChooseSeller ? confirmedSeller : user?.idVen));
   const draftHasContent = !!cart.cliente || cart.itens.length > 0 || (cart.pagamentos?.length ?? 0) > 0;
-  const sellerConfirmed = !!sessionSeller && cartReady && cart.vendedor?.idVen === sessionSeller.idVen;
+  const conflictingSeller = !!user && !canChooseSeller && draftHasContent
+    && !!cart.vendedor && cart.vendedor.idVen !== user.idVen;
+  const sellerConfirmed = !!sessionSeller && cartReady && !conflictingSeller && cart.vendedor?.idVen === sessionSeller.idVen;
+
+  // Após restaurar a sacola da conta, vincular automaticamente o vendedor validado.
+  // Nunca transferir um pedido já iniciado de outro vendedor nem sobrescrever dados antes de carregar o IndexedDB.
+  const autoSellerId = !canChooseSeller ? sessionSeller?.idVen : undefined;
+  const autoSellerName = !canChooseSeller ? sessionSeller?.nome.trim() : undefined;
+  useEffect(() => {
+    if (!user || !cartReady || cartLoadError || conflictingSeller || !autoSellerId || !autoSellerName) return;
+    if (cart.vendedor?.idVen === autoSellerId && cart.vendedor.nome === autoSellerName) return;
+    const next = { ...cart, vendedor: { idVen: autoSellerId, nome: autoSellerName } };
+    setCart(next);
+    saveCartToIdb(next).catch(() => {});
+  }, [user, cartReady, cartLoadError, conflictingSeller, autoSellerId, autoSellerName, cart]);
 
   const pagamentos = pgtosQuery.data ?? offlinePgtos;
 
@@ -593,7 +608,7 @@ export default function App() {
     return <main className="flex min-h-[100dvh] items-center justify-center p-5">
       <form className="w-full max-w-sm space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6" onSubmit={e => {
         e.preventDefault();
-        if (!selected || !canEnter) return;
+        if (!canChooseSeller || !selected || !canEnter) return;
         updateCart(prev => ({ ...prev, vendedor: { idVen: selected.idVen, nome: selected.nome.trim() } }));
         setConfirmedSeller(selected.idVen);
         setTab('meus-pedidos');
@@ -604,20 +619,29 @@ export default function App() {
           <p className="text-xs text-[#00C8FF]">A tecnologia em suas mãos.</p>
           <p className="pt-1 text-xs font-medium text-[var(--text-muted)]">{empresaNome || 'Identificando empresa...'}</p>
         </div>
-        <div className="space-y-1.5">
-          <label htmlFor="seller-entry" className="text-sm font-medium">Vendedor</label>
-          <select id="seller-entry" required value={selectedSellerId} onChange={e => setSelectedSellerId(e.target.value)}
-            className="h-11 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-3 text-sm">
-            <option value="">Selecione o vendedor</option>
-            {sellerOptions.map(v => <option key={v.idVen} value={String(v.idVen)}>{v.nome.trim()}</option>)}
-          </select>
-        </div>
+        {canChooseSeller ? (
+          <div className="space-y-1.5">
+            <label htmlFor="seller-entry" className="text-sm font-medium">Vendedor</label>
+            <select id="seller-entry" required value={selectedSellerId} onChange={e => setSelectedSellerId(e.target.value)}
+              className="h-11 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-3 text-sm">
+              <option value="">Selecione o vendedor</option>
+              {sellerOptions.map(v => <option key={v.idVen} value={String(v.idVen)}>{v.nome.trim()}</option>)}
+            </select>
+          </div>
+        ) : (
+          <div className="space-y-1 text-center">
+            <p className="text-sm font-semibold">{user.nome}</p>
+            <p role="status" className="text-xs text-[var(--text-muted)]">
+              {conflictingSeller ? 'Pedido de outro vendedor preservado. Contate o administrador para recuperar o pedido sem transferir a autoria.' : 'Validando seu vínculo e preparando o acesso...'}
+            </p>
+          </div>
+        )}
         {!cartReady && <p role="status" className="text-xs text-[var(--text-muted)]">Preparando acesso...</p>}
         {isOnline && vendedoresQuery.isError && <p role="alert" className="text-xs text-amber-300">Não foi possível consultar os vendedores.</p>}
         {cartLoadError || (isOnline && (vendedoresQuery.isError || contextoQuery.isError)) ? <Button type="button" variant="secondary" className="w-full justify-center" onClick={() => { setCartLoadAttempt(n => n + 1); if (isOnline) { void vendedoresQuery.refetch(); void contextoQuery.refetch(); } }}>Tentar novamente</Button> : null}
         {isOnline && vendedoresQuery.isSuccess && sellerOptions.length === 0 && <p className="text-xs text-[var(--text-muted)]">Nenhum vendedor autorizado. Verifique o vínculo no Nereus.</p>}
         {draftHasContent && cartReady && cart.vendedor && <p className="text-xs text-[var(--text-muted)]">Pedido em andamento salvo preservado.</p>}
-        <Button type="submit" variant="primary" className="w-full justify-center" disabled={!canEnter}>Entrar</Button>
+        {canChooseSeller && <Button type="submit" variant="primary" className="w-full justify-center" disabled={!canEnter}>Entrar</Button>}
         {!isOnline && <p className="text-center text-xs text-[var(--text-muted)]">Modo offline · última carga disponível</p>}
         <div className="flex items-center justify-center gap-4 text-xs text-[var(--text-muted)]">
           {isPrivileged && <button type="button" className="underline hover:text-[var(--text-primary)] cursor-pointer" onClick={() => setTab('admin-area')}>Configurações</button>}
