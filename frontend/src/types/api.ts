@@ -467,8 +467,14 @@ export interface AdminSystemPanel {
   postgresLatencyMs: number;
   nereusServiceDetected: boolean;
   nereusProtocol: string;
-  cloudflareInstalled: boolean;
-  cloudflareTunnelActive: boolean;
+  netbirdInstalled: boolean;
+  netbirdConnected: boolean;
+  netbirdStatus: string;
+  netbirdIp?: string | null;
+  netbirdFqdn?: string | null;
+  accessUrl?: string | null;
+  accessQrPng?: string | null;
+  nereusReachable: boolean;
   lastBackupUtc?: string | null;
   lastBackupEncrypted: boolean;
   lastBackupName?: string | null;
