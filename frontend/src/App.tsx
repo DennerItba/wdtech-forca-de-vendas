@@ -869,7 +869,7 @@ export default function App() {
 
           {tab === 'metas' && <MetasPage />}
 
-          {tab === 'admin-area' && isPrivileged && <AdminAreaPage />}
+          {tab === 'admin-area' && isPrivileged && <AdminAreaPage onAccount={() => setTab('conta')} />}
 
           {tab === 'sobre' && <SobrePage user={user} isOnline={isOnline} />}
           {tab === 'conta' && <AccountSettingsPage user={user} onBack={() => setTab('meus-pedidos')}
