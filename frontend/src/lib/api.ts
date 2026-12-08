@@ -94,6 +94,31 @@ export function clearSession(): void {
   localStorage.removeItem(USER_KEY);
 }
 
+// Verifica o servidor real, sem transmitir JWT ou credenciais e sem repetir pedidos.
+export async function checkServerConnection(signal?: AbortSignal): Promise<boolean> {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal?.aborted) return false;
+  signal?.addEventListener('abort', abort, { once: true });
+  const timer = window.setTimeout(abort, 5000);
+  try {
+    const response = await fetch(`${getServerBaseUrl()}/api/health`, {
+      method: 'GET',
+      cache: 'no-store',
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return false;
+    const health = await response.json() as { service?: string; status?: string };
+    return health.service === 'WDTECH Força de Vendas API' && health.status === 'healthy';
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+  }
+}
+
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const isLoginCall = path.includes('/api/auth/login');
   const token = isLoginCall ? null : getStoredToken();
@@ -150,6 +175,9 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     throw err;
   }
 
+  if (parsed === null && text) {
+    throw new Error('O servidor retornou uma página inesperada. Confira o endereço e a autenticação do acesso remoto.');
+  }
   return parsed as T;
 }
 
