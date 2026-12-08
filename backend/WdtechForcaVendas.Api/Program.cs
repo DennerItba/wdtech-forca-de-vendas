@@ -220,6 +220,10 @@ app.Use(async (context, next) =>
     context.Response.Headers["X-Frame-Options"] = "DENY";
     context.Response.Headers["Referrer-Policy"] = "no-referrer";
     context.Response.Headers["Permissions-Policy"] = "camera=(self), geolocation=()";
+    if (context.Request.Path.StartsWithSegments("/api"))
+    {
+        context.Response.Headers.CacheControl = "no-store";
+    }
     await next();
 });
 
@@ -274,6 +278,13 @@ app.MapControllers();
 // Fallback SPA para servir o frontend React/PWA pelo mesmo endereço do serviço Windows (sem cache de index.html)
 app.MapFallback(async context =>
 {
+    // Rotas de API inexistentes devem retornar erro, nunca a pagina HTML do PWA.
+    if (context.Request.Path.StartsWithSegments("/api"))
+    {
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        await context.Response.WriteAsJsonAsync(new { code = "API_NOT_FOUND", message = "Rota da API inexistente." });
+        return;
+    }
     var indexPath = Path.Combine(app.Environment.WebRootPath ?? Path.Combine(app.Environment.ContentRootPath, "wwwroot"), "index.html");
     if (!File.Exists(indexPath))
     {
