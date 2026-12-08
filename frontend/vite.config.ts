@@ -70,17 +70,12 @@ export default defineConfig({
         navigateFallbackDenylist: [/^\/api\//],
         globPatterns: ['**/*.{js,css,html,ico,png,woff2}'],
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
+        // API autenticada nunca deve usar cache HTTP compartilhado entre vendedores.
+        // Os snapshots offline continuam no IndexedDB com escopo de usuario.
         runtimeCaching: [
           {
-            urlPattern: /^\/api\/(produtos|clientes|pagamentos|dashboard)/i,
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'wdtech-api-cache',
-              expiration: {
-                maxEntries: 200,
-                maxAgeSeconds: 60 * 60 * 24,
-              },
-            },
+            urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
+            handler: 'NetworkOnly',
           },
         ],
       },
