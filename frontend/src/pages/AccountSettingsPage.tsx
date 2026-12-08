@@ -10,6 +10,8 @@ export function AccountSettingsPage({ user, onBack, onRelogin }: {
   onRelogin: () => void;
 }) {
   const [targetId, setTargetId] = useState(user.id);
+  const [creating, setCreating] = useState(false);
+  const [sellerId, setSellerId] = useState(0);
   const [username, setUsername] = useState(user.username);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -23,7 +25,24 @@ export function AccountSettingsPage({ user, onBack, onRelogin }: {
     enabled: user.role === 'Admin',
     retry: false,
   });
+  const sellers = useQuery({
+    queryKey: ['account-active-sellers', user.id, user.idEmp],
+    queryFn: () => api.getVendedores(),
+    enabled: user.role === 'Admin' && creating,
+    retry: false,
+  });
   const choices = users.data ?? [user];
+  const toggleCreate = () => {
+    const next = !creating;
+    setCreating(next);
+    setSellerId(0);
+    setTargetId(user.id);
+    setUsername(next ? '' : user.username);
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirm('');
+    setMessage('');
+  };
   const selectUser = (id: number) => {
     const selected = choices.find(x => x.id === id);
     if (!selected) return;
@@ -50,6 +69,16 @@ export function AccountSettingsPage({ user, onBack, onRelogin }: {
     }
     setBusy(true);
     try {
+      if (creating) {
+        await api.createSellerUser({ idVen: sellerId, username, password: newPassword, currentPassword });
+        setCreating(false);
+        setSellerId(0);
+        setTargetId(user.id);
+        setUsername(user.username);
+        setMessage('Conta criada. O vendedor já pode entrar com as novas credenciais.');
+        void users.refetch();
+        return;
+      }
       const result = await api.changeCredentials({ userId: targetId, username, currentPassword, newPassword: newPassword || undefined });
       if (result.requiresLogin) {
         onRelogin();
@@ -76,6 +105,22 @@ export function AccountSettingsPage({ user, onBack, onRelogin }: {
       </div>
       <p className="text-xs text-[var(--text-muted)]">Altere o acesso ao aplicativo, sem modificar o login do PostgreSQL ou do Nereus.</p>
       {user.role === 'Admin' && (
+        <Button type="button" variant="secondary" disabled={busy} onClick={toggleCreate}>
+          {creating ? 'Voltar à alteração de contas' : 'Cadastrar vendedor'}
+        </Button>
+      )}
+      {creating && (
+        <label className="block text-xs font-semibold">Vendedor ativo no Nereus
+          <select required value={sellerId || ''} disabled={busy || sellers.isPending}
+            onChange={e => setSellerId(Number(e.target.value))}
+            className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-sm">
+            <option value="">Selecione</option>
+            {(sellers.data ?? []).map(s => <option key={s.idVen} value={s.idVen}>{s.nome}</option>)}
+          </select>
+          {sellers.isError && <span className="text-amber-400">Não foi possível consultar vendedores ativos.</span>}
+        </label>
+      )}
+      {user.role === 'Admin' && !creating && (
         <div>
           <label className="mb-1 block text-xs font-semibold" htmlFor="account-target">Conta ativa</label>
           <select id="account-target" disabled={busy} value={targetId} onChange={e => selectUser(Number(e.target.value))}
@@ -92,15 +137,15 @@ export function AccountSettingsPage({ user, onBack, onRelogin }: {
         <label className="block text-xs font-semibold">Sua senha atual
           <Input type="password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} required disabled={busy} autoComplete="current-password" />
         </label>
-        <label className="block text-xs font-semibold">Nova senha (opcional ao alterar apenas o usuário)
-          <Input type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} disabled={busy} maxLength={128} autoComplete="new-password" />
+        <label className="block text-xs font-semibold">{creating ? 'Senha inicial do vendedor' : 'Nova senha (opcional ao alterar apenas o usuário)'}
+          <Input type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} required={creating} disabled={busy} maxLength={128} autoComplete="new-password" />
         </label>
         <label className="block text-xs font-semibold">Confirme a nova senha
-          <Input type="password" value={confirm} onChange={e => setConfirm(e.target.value)} disabled={busy} maxLength={128} autoComplete="new-password" />
+          <Input type="password" value={confirm} onChange={e => setConfirm(e.target.value)} required={creating} disabled={busy} maxLength={128} autoComplete="new-password" />
         </label>
         <p className="text-xs text-[var(--text-muted)]">Use uma senha exclusiva com pelo menos 12 caracteres. As sessões anteriores da conta alterada serão encerradas.</p>
         {message && <p role="status" className={`text-sm ${failed ? 'text-rose-400' : 'text-emerald-400'}`}>{message}</p>}
-        <Button type="submit" className="w-full" disabled={busy}>{busy ? 'Salvando...' : 'Salvar alterações'}</Button>
+        <Button type="submit" className="w-full" disabled={busy || (creating && (!sellerId || newPassword.length < 12))}>{busy ? 'Salvando...' : creating ? 'Cadastrar vendedor' : 'Salvar alterações'}</Button>
       </form>
     </Card>
   );
