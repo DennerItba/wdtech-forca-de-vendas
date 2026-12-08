@@ -51,6 +51,7 @@ export function LoginPage({ onLoginSuccess, initialNotice }: LoginPageProps) {
           <p className="mt-0.5 text-xs text-[#E8EDF5]/70">A tecnologia em suas mãos.</p>
         </div>
 
+        <p className="mb-4 text-center text-sm text-[#E8EDF5]/80">Entre com seu usuário e senha. Seu vendedor será identificado automaticamente.</p>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-[#E8EDF5]/80">Usuário</label>
@@ -59,7 +60,8 @@ export function LoginPage({ onLoginSuccess, initialNotice }: LoginPageProps) {
               <Input
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="admin, gerente ou vendedor"
+                placeholder="Seu usuário" 
+                autoComplete="username" autoCapitalize="none" spellCheck={false}
                 className="pl-9 bg-[#0F1C3A]/85 border-[#00C8FF]/20 text-[#E8EDF5]"
                 required
               />
@@ -72,6 +74,7 @@ export function LoginPage({ onLoginSuccess, initialNotice }: LoginPageProps) {
               <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#00C8FF]/75" />
               <Input
                 type="password"
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
@@ -94,7 +97,7 @@ export function LoginPage({ onLoginSuccess, initialNotice }: LoginPageProps) {
           )}
 
           <Button type="submit" size="lg" className="w-full" disabled={loading}>
-            {loading ? 'Autenticando...' : 'Entrar no Sistema'}
+            {loading ? 'Autenticando...' : 'Entrar'}
           </Button>
 
           <div className="pt-1 text-center">
