@@ -45,7 +45,47 @@
 ---
 
 ## 5. Requisitos de Segurança do Acesso Externo (Servidor)
-- O acesso externo é publicado exclusivamente via **Cloudflare Tunnel (HTTPS)** apontando para `http://127.0.0.1:5080`.
+- O acesso externo é publicado via **Cloudflare Tunnel (HTTPS)** ou, para testes autorizados, **ngrok com OAuth Google** apontando para `http://127.0.0.1:5080`.
 - **PostgreSQL (`5432`)** e **DataSnap (`8888`)** nunca são expostos à internet.
-- `/swagger` permanece desabilitado em produção e bloqueado na borda Cloudflare.
-- Os serviços Windows **`WDTECHForcaVendas`** e **`cloudflared`** operam com inicialização automática junto com o Windows.
+- `/swagger` permanece desabilitado em produção e bloqueado na politica do tunel.
+- O serviço Windows **`WDTECHForcaVendas`** deve iniciar automaticamente. Se usado, o serviço `cloudflared` tem inicialização automática; a alternativa ngrok abaixo inicia no logon do usuário Windows.
+
+
+## 6. Alternativa gratuita para testes: ngrok no Windows
+
+O GitHub armazena a automação, não hospeda a API .NET nem o banco ANSG. O servidor Windows deve estar ligado, conectado à internet e com a conta Windows logada. O modo abaixo usa o agente ngrok instalado pelo usuário (inclusive MSIX da Microsoft Store) e o domínio de desenvolvimento atribuído à conta. Não altera firewall, banco, serviço da API ou credenciais do ERP.
+
+1. Na mesma conta Windows, instale o ngrok e autentique pelo painel oficial (https://dashboard.ngrok.com/get-started/your-authtoken). Nunca publique tokens no GitHub, em logs ou chats. Revogue qualquer credencial já compartilhada.
+2. Encerre somente o túnel manual WDTECH que esteja aberto; não encerre o serviço WDTECHForcaVendas.
+3. Em PowerShell, na raiz do repositório atualizado, execute:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\windows\setup_ngrok_tunnel.ps1
+```
+
+4. Informe o domínio HTTPS gratuito atribuído pelo ngrok e o e-mail Google autorizado. Leia o aviso de gravação ERP e confirme TESTE somente para testar a abertura protegida, sem enviar pedidos reais.
+5. O script registra a tarefa WDTECH-ForcaVendas-Ngrok na conta corrente. Ela inicia no logon e tenta reiniciar após falhas, sem exigir janela de terminal aberta. Não é um serviço de sistema: não funciona antes do logon, após logoff, com o computador suspenso ou desligado.
+6. Diagnóstico e controle na mesma conta Windows:
+
+```powershell
+$script = "$env:LOCALAPPDATA\WDTECH\Ngrok\setup_ngrok_tunnel.ps1"
+& $script -Mode Status
+& $script -Mode Stop
+# Para reativar depois de Stop:
+& $script -Mode Start
+# Para remover apenas a tarefa WDTECH ngrok:
+# & $script -Mode Remove
+```
+
+Logs locais: `%LOCALAPPDATA%\WDTECH\Ngrok\ngrok.log` e `runner-errors.log`. Não compartilhe tokens, cookies ou registros sensíveis. As opções de controle podem ser executadas separadamente; Stop desativa a inicialização automática até Start. A política OAuth restringe o acesso a um e-mail e desativa inspeção HTTP. Não existe fallback público sem política.
+
+### Critérios obrigatórios para liberar o teste
+
+- API local saudável e endpoint ngrok online no painel oficial.
+- Janela anônima: nenhuma tela/dados da aplicação antes da autenticação Google.
+- Conta Google diferente: acesso negado; conta autorizada: abre a tela do WDTECH, ainda sujeita ao login próprio.
+- Android e iOS com rede móvel, sem pedidos reais; validar também a instalação PWA.
+- Reiniciar a sessão Windows, confirmar a tarefa ativa e o mesmo endereço.
+- Revisar segurança das APIs, dados offline e limites do plano antes de uso comercial. Não considerar o sistema aprovado para vendas externas somente por ter um túnel online.
+
+O script deve ser testado no Windows de destino; a presença no GitHub não confirma a instalação, disponibilidade externa ou aprovação de segurança.
