@@ -96,6 +96,48 @@ public sealed class AuthController(
     [Authorize(Roles = "Admin")]
     public ActionResult<IReadOnlyList<UserProfileDto>> ListUsers() => Ok(localDb.ListActiveUsers());
 
+    public sealed record CreateSellerUserRequest(long IdVen, string Username, string Password, string CurrentPassword);
+
+    [HttpPost("usuarios")]
+    [Authorize(Roles = "Admin")]
+    public async Task<ActionResult<object>> CreateSellerUser([FromBody] CreateSellerUserRequest request, CancellationToken ct)
+    {
+        if (!long.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub"), out var id))
+            return Forbid();
+        var actor = localDb.FindActiveUserById(id);
+        if (actor is null || actor.Role != "Admin") return Forbid();
+        var username = request.Username?.Trim() ?? "";
+        if (!System.Text.RegularExpressions.Regex.IsMatch(username, @"\A[a-zA-Z0-9][a-zA-Z0-9._@-]{2,63}\z") ||
+            string.IsNullOrWhiteSpace(request.Password) || request.Password.Length < 12 || request.Password.Length > 128 ||
+            request.Password.Equals(username, StringComparison.OrdinalIgnoreCase))
+            return BadRequest(new { message = "Informe um usuário válido e uma senha de 12 a 128 caracteres, diferente do usuário." });
+        if (string.IsNullOrEmpty(request.CurrentPassword) || request.CurrentPassword.Length > 512)
+            return BadRequest(new { message = "Informe a sua senha atual." });
+        var rateKey = $"credentials:{actor.Id}";
+        var (allowed, retryAfter) = rateLimiter.Check(rateKey);
+        if (!allowed)
+        {
+            Response.Headers.RetryAfter = retryAfter.ToString();
+            return StatusCode(429, new { message = "Muitas tentativas. Tente novamente mais tarde." });
+        }
+        if (!CredentialProtector.VerifyPassword(request.CurrentPassword, actor.PasswordHash))
+        {
+            rateLimiter.RecordFailure(rateKey);
+            return BadRequest(new { message = "Sua senha atual está incorreta." });
+        }
+        rateLimiter.Reset(rateKey);
+        if (actor.IdEmp != localDb.GetErpConfig().EmpresaId || ansgRepo is null)
+            return BadRequest(new { message = "Confira a empresa do administrador e a configuração ANSG." });
+        var (verified, active, name) = await ansgRepo.ValidateActiveSellerAsync(request.IdVen, ct);
+        if (!verified || !active || string.IsNullOrWhiteSpace(name))
+            return BadRequest(new { message = "Não foi possível confirmar um vendedor ativo no Nereus." });
+        if (!localDb.TryCreateSellerUser(actor, username, CredentialProtector.HashPassword(request.Password), request.IdVen, name))
+            return Conflict(new { message = "Usuário ou vendedor já possui conta ativa, ou as credenciais mudaram." });
+        localDb.AddAudit(actor.Username, actor.Role, actor.IdEmp, actor.IdVen, "APP_SELLER_CREATED",
+            $"vendedor:{request.IdVen}", "Conta de vendedor cadastrada.");
+        return Ok(new { message = "Conta de vendedor criada." });
+    }
+
     [HttpPut("credenciais")]
     [Authorize]
     public ActionResult<object> ChangeCredentials([FromBody] ChangeCredentialsRequest request)
