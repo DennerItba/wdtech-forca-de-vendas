@@ -120,6 +120,21 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         };
         options.Events = new JwtBearerEvents
         {
+            OnTokenValidated = ctx =>
+            {
+                var principal = ctx.Principal;
+                var id = principal?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                    ?? principal?.FindFirst("sub")?.Value;
+                var stamp = principal?.FindFirst("credential_stamp")?.Value;
+                var db = ctx.HttpContext.RequestServices.GetRequiredService<LocalOperationalDb>();
+                var user = long.TryParse(id, out var userId) ? db.FindActiveUserById(userId) : null;
+                if (user is null || stamp != JwtTokenService.CredentialStamp(user)
+                    || principal?.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value != user.Role
+                    || principal?.FindFirst("id_emp")?.Value != user.IdEmp.ToString()
+                    || principal?.FindFirst("id_ven")?.Value != user.IdVen.ToString())
+                    ctx.Fail("Sessão revogada. Faça login novamente.");
+                return Task.CompletedTask;
+            },
             OnAuthenticationFailed = ctx =>
             {
                 if (ctx.Exception is SecurityTokenExpiredException)
