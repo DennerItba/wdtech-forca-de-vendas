@@ -7,6 +7,7 @@
     - Preserva configurações, credenciais e banco operacional em C:\WDTECH\ForcaVendas\Data e Config
     - Registra serviço Windows com inicialização automática e recuperação automática em falhas
     - Em instalação nova, mantém ERP_WRITE_ENABLED=false; em atualização, preserva a configuração existente, salvo alteração explícita por parâmetro.
+    - Importação de dados do workspace exige -ImportExistingWorkspaceData (somente mesmo cliente).
 #>
 [CmdletBinding()]
 param(
@@ -14,7 +15,11 @@ param(
     [string]$InstallRoot = "C:\WDTECH\ForcaVendas",
     [string]$ServiceName = "WDTECHForcaVendas",
     [int]$ListenPort = 5080,
-    [switch]$SkipFrontendBuild
+    [switch]$SkipFrontendBuild,
+    [switch]$ImportExistingWorkspaceData,
+    [ValidateSet('Preserve','true','false')]
+    [string]$ErpWriteEnabled = 'Preserve',
+    [string]$AccessUrl
 )
 
 $ErrorActionPreference = "Stop"
@@ -34,12 +39,37 @@ $cfgDir = Join-Path $InstallRoot "Config"
 $logsDir = Join-Path $InstallRoot "Logs"
 New-Item -ItemType Directory -Force -Path $appDir, $dataDir, $cfgDir, $logsDir | Out-Null
 
-# 1. Para o serviço caso já exista (preservando Data/ e Config/)
+# Preserva todas as variaveis de ambiente do servico, inclusive URL e modo ERP.
 $existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-if ($existing -and $existing.Status -ne "Stopped") {
-    Write-Host "[WDTECH Service] Parando serviço existente $ServiceName..."
-    Stop-Service -Name $ServiceName -Force
-    Start-Sleep -Seconds 2
+$regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"
+$envMap = @{}
+if ($existing) {
+    $oldEnv = (Get-ItemProperty -Path $regPath -Name Environment -ErrorAction SilentlyContinue).Environment
+    foreach ($entry in $oldEnv) {
+        if ($entry -match '^([^=]+)=(.*)$') { $envMap[$Matches[1]] = $Matches[2] }
+    }
+}
+if ($ErpWriteEnabled -eq 'Preserve') {
+    if (-not $existing) { $effectiveWrite = 'false' }
+    elseif ($existing.Status -eq 'Running') {
+        $previousPort = $ListenPort
+        if ($envMap['ASPNETCORE_URLS'] -match ':(\d+)$') { $previousPort = [int]$Matches[1] }
+        $healthBefore = Invoke-RestMethod "http://127.0.0.1:$previousPort/api/health" -TimeoutSec 5
+        if ($null -eq $healthBefore.erpWriteEnabled) { throw 'Nao foi possivel confirmar o modo ERP atual.' }
+        $effectiveWrite = $healthBefore.erpWriteEnabled.ToString().ToLowerInvariant()
+    } elseif ($envMap['ERP_WRITE_ENABLED'] -in @('true','false')) {
+        $effectiveWrite = $envMap['ERP_WRITE_ENABLED'].ToLowerInvariant()
+    } else { throw 'Modo ERP existente indeterminado. Verifique antes de atualizar.' }
+} else { $effectiveWrite = $ErpWriteEnabled.ToLowerInvariant() }
+if ($AccessUrl) {
+    $parsed = $null
+    if (-not [Uri]::TryCreate($AccessUrl, [UriKind]::Absolute, [ref]$parsed) -or
+        $parsed.Scheme -notin @('http','https') -or $parsed.UserInfo -or $parsed.Query -or
+        $parsed.Fragment -or $parsed.AbsolutePath -ne '/') { throw 'URL de acesso invalida.' }
+    $envMap['WDTECH_ACCESS_URL'] = $parsed.AbsoluteUri
+}
+if (-not $existing -and $effectiveWrite -ne 'false') {
+    throw 'Nova instalacao deve iniciar com ERP_WRITE_ENABLED=false.'
 }
 
 # 2. Build do Frontend para produção (se não pulado)
@@ -68,8 +98,20 @@ if (-not $SkipFrontendBuild) {
 
 # 3. Publish do Backend .NET 10 em modo Release self-contained (win-x64 — independente do perfil do usuário)
 Write-Host "[WDTECH Service] Publicando backend .NET 10 (Release, win-x64 self-contained)..."
-& $dotnet publish (Join-Path $WorkspaceDir "backend\WdtechForcaVendas.Api\WdtechForcaVendas.Api.csproj") -c Release -r win-x64 --self-contained true -o $appDir --nologo
-if ($LASTEXITCODE -ne 0) { throw "Falha no dotnet publish." }
+$publishDir = Join-Path $env:TEMP ("wdtech-publish-" + [Guid]::NewGuid().ToString("N"))
+& $dotnet publish (Join-Path $WorkspaceDir "backend\WdtechForcaVendas.Api\WdtechForcaVendas.Api.csproj") -c Release -r win-x64 --self-contained true -o $publishDir --nologo
+if ($LASTEXITCODE -ne 0) { throw "Falha no dotnet publish. Servico existente nao foi parado." }
+$distDir = Join-Path $frontendDir "dist"
+foreach ($requiredFile in @("index.html", "manifest.webmanifest", "sw.js")) {
+    if (-not (Test-Path (Join-Path $distDir $requiredFile))) { throw "Build PWA incompleto: $requiredFile" }
+}
+# Build e publish validados antes de interromper o servico.
+if ($existing -and $existing.Status -ne "Stopped") {
+    Stop-Service -Name $ServiceName -Force
+    (Get-Service -Name $ServiceName).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
+}
+Copy-Item (Join-Path $publishDir "*") $appDir -Recurse -Force
+Remove-Item $publishDir -Recurse -Force
 
 # 4. Copia o frontend compilado para App\wwwroot (servido pelo mesmo endereço da API)
 $wwwroot = Join-Path $appDir "wwwroot"
@@ -79,13 +121,13 @@ Copy-Item (Join-Path $frontendDir "dist") $wwwroot -Recurse -Force
 # 5. Preserva configuração local (.env.local) e banco SQLite operacional sem sobrescrever existentes
 $targetEnv = Join-Path $cfgDir ".env.local"
 $sourceEnv = Join-Path $WorkspaceDir ".env.local"
-if (-not (Test-Path $targetEnv) -and (Test-Path $sourceEnv)) {
+if ($ImportExistingWorkspaceData -and -not (Test-Path $targetEnv) -and (Test-Path $sourceEnv)) {
     Copy-Item $sourceEnv $targetEnv -Force
 }
 
 $targetDb = Join-Path $dataDir "wdtech_local.db"
 $devDb = Join-Path $WorkspaceDir "backend\WdtechForcaVendas.Api\local-data\wdtech_local.db"
-if (-not (Test-Path $targetDb) -and (Test-Path $devDb)) {
+if ($ImportExistingWorkspaceData -and -not (Test-Path $targetDb) -and (Test-Path $devDb)) {
     Copy-Item $devDb $targetDb -Force
     $devKeys = Join-Path $WorkspaceDir "backend\WdtechForcaVendas.Api\local-data\wdtech_runtime_keys.json"
     $targetKeys = Join-Path $dataDir "wdtech_runtime_keys.json"
@@ -98,7 +140,7 @@ if (-not (Test-Path $targetDb) -and (Test-Path $devDb)) {
 $prodSettings = @{
     Urls = "http://0.0.0.0:$ListenPort"
     App = @{
-        ErpWriteEnabled = $false
+        ErpWriteEnabled = ($effectiveWrite -eq "true")
         LocalDatabasePath = $targetDb
         SwaggerEnabled = $false
         AllowDevSeed = $false
@@ -116,22 +158,21 @@ if (-not $existing) {
 } else {
     & sc.exe config $ServiceName binPath= $binPath start= auto DisplayName= "WDTECH Forca de Vendas" | Out-Null
 }
-& sc.exe description $ServiceName "WDTECH Forca de Vendas - API .NET 10 LTS e PWA unificados (ERP_WRITE_ENABLED=false)." | Out-Null
+& sc.exe description $ServiceName "WDTECH Forca de Vendas - API .NET 10 LTS e PWA unificados." | Out-Null
 # Recuperação automática: reinicia após 5s, 15s e 30s; reseta contador após 24h
 & sc.exe failure $ServiceName reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
 & sc.exe failureflag $ServiceName 1 | Out-Null
 
 # Configura variáveis de ambiente específicas do serviço via Registro (WDTECH_ENV_FILE)
 $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"
-$envVars = @(
-    "ASPNETCORE_ENVIRONMENT=Production",
-    "ASPNETCORE_URLS=http://0.0.0.0:$ListenPort",
-    "WDTECH_ENV_FILE=$targetEnv",
-    "WDTECH_LOCAL_DB=$targetDb",
-    "WDTECH_LOGS_DIR=$logsDir",
-    "ERP_WRITE_ENABLED=false",
-    "SWAGGER_ENABLED=false"
-)
+$envMap['ASPNETCORE_ENVIRONMENT'] = 'Production'
+$envMap['ASPNETCORE_URLS'] = "http://0.0.0.0:$ListenPort"
+$envMap['WDTECH_ENV_FILE'] = $targetEnv
+$envMap['WDTECH_LOCAL_DB'] = $targetDb
+$envMap['WDTECH_LOGS_DIR'] = $logsDir
+$envMap['ERP_WRITE_ENABLED'] = $effectiveWrite
+$envMap['SWAGGER_ENABLED'] = 'false'
+$envVars = @($envMap.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" })
 Set-ItemProperty -Path $regPath -Name "Environment" -Type MultiString -Value $envVars
 
 # 7. Inicia o serviço e valida /api/health e o frontend na mesma porta
