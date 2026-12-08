@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using QRCoder;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -163,7 +166,7 @@ public sealed class AdminController(
         => Ok(await ansgRepo.GetPessoaDiagnosticoReadOnlyAsync(idPes, ct));
 
     [HttpGet("painel")]
-    public async Task<ActionResult<AdminSystemPanelDto>> GetSystemPanel(CancellationToken ct)
+    public async Task<ActionResult<object>> GetSystemPanel(CancellationToken ct)
     {
         var idEmp = long.TryParse(User.FindFirstValue("id_emp"), out var e) && e > 0 ? e : localDb.GetErpConfig().EmpresaId;
         var isAdmin = User.IsInRole("Admin");
@@ -173,9 +176,17 @@ public sealed class AdminController(
         var activeUsers = localDb.CountActiveUsers();
 
         var nereusDetected = Process.GetProcessesByName("anServer").Length > 0;
-        var cfInstalled = System.IO.File.Exists(@"C:\Program Files (x86)\cloudflared\cloudflared.exe")
-            || System.IO.File.Exists(@"C:\Program Files\cloudflared\cloudflared.exe");
-        var cfActive = Process.GetProcessesByName("cloudflared").Length > 0;
+        var netbird = await ReadNetBirdAsync(ct);
+        var nereusReachable = await CheckNereusPortAsync(localDb.GetNereusDataSnapConfig().BaseUrl, ct);
+        var accessUrl = ResolveAccessUrl(netbird.Connected ? netbird.Ip : null);
+        string? accessQrPng = null;
+        if (accessUrl is not null)
+        {
+            using var generator = new QRCodeGenerator();
+            using var data = generator.CreateQrCode(accessUrl, QRCodeGenerator.ECCLevel.M);
+            using var qr = new PngByteQRCode(data);
+            accessQrPng = Convert.ToBase64String(qr.GetGraphic(5));
+        }
 
         DateTime? lastBackupUtc = null;
         bool lastBackupEncrypted = false;
@@ -194,30 +205,107 @@ public sealed class AdminController(
             }
         }
 
-        return Ok(new AdminSystemPanelDto(
-            ApiStatus: "ONLINE",
-            AppVersion: appOptions.AppVersion,
-            UptimeSeconds: Math.Max(0, (long)(DateTime.UtcNow - appOptions.StartedAtUtc).TotalSeconds),
-            EnvironmentName: hostEnv.EnvironmentName,
-            ErpWriteEnabled: appOptions.ErpWriteEnabled,
-            SwaggerEnabled: appOptions.SwaggerEnabled,
-            PostgresConnected: diag.Connected,
-            PostgresUser: diag.ConnectedDatabaseUser,
-            PostgresUsingSuperuser: diag.UsingSuperuser,
-            PostgresLatencyMs: diag.LatencyMs,
-            NereusServiceDetected: nereusDetected,
-            NereusProtocol: "DataSnap REST (anServer :8888 / ProcPedido)",
-            CloudflareInstalled: cfInstalled,
-            CloudflareTunnelActive: cfActive,
-            LastBackupUtc: lastBackupUtc,
-            LastBackupEncrypted: lastBackupEncrypted,
-            LastBackupName: lastBackupName,
-            PedidosPendentes: summary.Pendentes,
-            PedidosConfirmados: summary.Confirmados,
-            PedidosRejeitados: summary.Rejeitados,
-            PedidosReconciliacao: summary.ResultadosDesconhecidos,
-            FalhasIntegracao: summary.TentativasFalhas,
-            UsuariosAtivos: activeUsers));
+        return Ok(new
+        {
+            ApiStatus = "ONLINE",
+            AppVersion = appOptions.AppVersion,
+            UptimeSeconds = Math.Max(0, (long)(DateTime.UtcNow - appOptions.StartedAtUtc).TotalSeconds),
+            EnvironmentName = hostEnv.EnvironmentName,
+            ErpWriteEnabled = appOptions.ErpWriteEnabled,
+            SwaggerEnabled = appOptions.SwaggerEnabled,
+            PostgresConnected = diag.Connected,
+            PostgresUser = diag.ConnectedDatabaseUser,
+            PostgresUsingSuperuser = diag.UsingSuperuser,
+            PostgresLatencyMs = diag.LatencyMs,
+            NereusServiceDetected = nereusDetected,
+            NereusProtocol = "DataSnap REST (anServer :8888 / ProcPedido)",
+            NetbirdInstalled = netbird.Installed,
+            NetbirdConnected = netbird.Connected,
+            NetbirdStatus = netbird.Status,
+            NetbirdIp = netbird.Ip,
+            NetbirdFqdn = netbird.Fqdn,
+            AccessUrl = accessUrl,
+            AccessQrPng = accessQrPng,
+            NereusReachable = nereusReachable,
+            LastBackupUtc = lastBackupUtc,
+            LastBackupEncrypted = lastBackupEncrypted,
+            LastBackupName = lastBackupName,
+            PedidosPendentes = summary.Pendentes,
+            PedidosConfirmados = summary.Confirmados,
+            PedidosRejeitados = summary.Rejeitados,
+            PedidosReconciliacao = summary.ResultadosDesconhecidos,
+            FalhasIntegracao = summary.TentativasFalhas,
+            UsuariosAtivos = activeUsers
+        });
+    }
+
+    private sealed record NetBirdStatus(bool Installed, bool Connected, string Status, string? Ip, string? Fqdn);
+
+    private static async Task<NetBirdStatus> ReadNetBirdAsync(CancellationToken ct)
+    {
+        var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "NetBird", "netbird.exe");
+        if (!OperatingSystem.IsWindows() || !System.IO.File.Exists(exe))
+            return new(false, false, "Não detectado", null, null);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(4));
+        using var process = new Process
+        {
+            StartInfo = new ProcessStartInfo(exe, "status")
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true
+            }
+        };
+        try
+        {
+            if (!process.Start()) return new(true, false, "Status indisponível", null, null);
+            var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
+            await process.WaitForExitAsync(timeout.Token);
+            var output = await stdout;
+            await stderr;
+            if (process.ExitCode != 0) return new(true, false, "Status indisponível", null, null);
+            string? Read(string key) => output.Split('\n')
+                .Select(line => line.Trim())
+                .FirstOrDefault(line => line.StartsWith(key + ":", StringComparison.OrdinalIgnoreCase))
+                ?.Substring(key.Length + 1).Trim();
+            var connected = string.Equals(Read("Management"), "Connected", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Read("Signal"), "Connected", StringComparison.OrdinalIgnoreCase);
+            var rawIp = Read("NetBird IP")?.Split('/')[0];
+            var ip = IPAddress.TryParse(rawIp, out var parsed) && parsed.AddressFamily == AddressFamily.InterNetwork
+                ? parsed.ToString() : null;
+            return new(true, connected, connected ? "Conectado" : "Desconectado", ip, Read("FQDN"));
+        }
+        catch
+        {
+            try { if (!process.HasExited) process.Kill(true); } catch { }
+            return new(true, false, "Status indisponível", null, null);
+        }
+    }
+
+    private static async Task<bool> CheckNereusPortAsync(string? baseUrl, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != "http" && uri.Scheme != "https")) return false;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(2));
+        using var client = new TcpClient();
+        try { await client.ConnectAsync(uri.Host, uri.Port, timeout.Token); return client.Connected; }
+        catch { return false; }
+    }
+
+    private static string? ResolveAccessUrl(string? netbirdIp)
+    {
+        // Per-installation URL, never inferred from an untrusted HTTP Host header.
+        var configured = Environment.GetEnvironmentVariable("WDTECH_ACCESS_URL");
+        if (Uri.TryCreate(configured, UriKind.Absolute, out var uri)
+            && (uri.Scheme == "https" || uri.Scheme == "http")
+            && string.IsNullOrEmpty(uri.UserInfo) && string.IsNullOrEmpty(uri.Query)
+            && string.IsNullOrEmpty(uri.Fragment) && uri.AbsolutePath == "/")
+            return uri.AbsoluteUri;
+        if (netbirdIp is null) return null;
+        // Current Windows installer uses 5080. Override via WDTECH_ACCESS_URL for custom ports.
+        return $"http://{netbirdIp}:5080/";
     }
 
     [HttpGet("auditoria")]
