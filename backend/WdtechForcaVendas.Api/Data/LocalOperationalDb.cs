@@ -488,6 +488,30 @@ public sealed class LocalOperationalDb
         return users;
     }
 
+    public bool TryCreateSellerUser(AppUserRecord actor, string username, string passwordHash, long idVen, string sellerName)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO app_users (username, password_hash, nome, role, id_ven, id_emp, ativo)
+            SELECT $name, $hash, $seller, 'Vendedor', $ven, a.id_emp, 1
+              FROM app_users a
+             WHERE a.id = $actor AND a.ativo = 1 AND a.role = 'Admin'
+               AND a.username = $actorName AND a.password_hash = $actorHash
+               AND NOT EXISTS (SELECT 1 FROM app_users u WHERE lower(u.username) = lower($name))
+               AND NOT EXISTS (SELECT 1 FROM app_users u WHERE u.id_emp = a.id_emp
+                   AND u.id_ven = $ven AND u.role = 'Vendedor' AND u.ativo = 1);
+            """;
+        cmd.Parameters.AddWithValue("$name", username);
+        cmd.Parameters.AddWithValue("$hash", passwordHash);
+        cmd.Parameters.AddWithValue("$seller", sellerName);
+        cmd.Parameters.AddWithValue("$ven", idVen);
+        cmd.Parameters.AddWithValue("$actor", actor.Id);
+        cmd.Parameters.AddWithValue("$actorName", actor.Username);
+        cmd.Parameters.AddWithValue("$actorHash", actor.PasswordHash);
+        return cmd.ExecuteNonQuery() == 1;
+    }
+
     public bool TryChangeUserCredentials(AppUserRecord actor, AppUserRecord target, string newUsername, string newPasswordHash)
     {
         using var conn = OpenConnection();
