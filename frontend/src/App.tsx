@@ -104,6 +104,8 @@ export default function App() {
   const [cartLoadError, setCartLoadError] = useState(false);
   const [cartLoadAttempt, setCartLoadAttempt] = useState(0);
   const [cartReady, setCartReady] = useState(false);
+  const [loadedCartOwner, setLoadedCartOwner] = useState('');
+  const cartOwner = user ? `${user.idEmp}:${user.idVen}:${user.id}` : '';
   const [companyCache, setCompanyCache] = useState('');
 
   useEffect(() => {
@@ -194,6 +196,7 @@ export default function App() {
     setSelectedSellerId('');
     setCartLoadError(false);
     setCartReady(false);
+    setLoadedCartOwner('');
     setCart(createEmptyCart());
     setCompanyCache('');
     setOfflineVendedores([]);
@@ -212,6 +215,7 @@ export default function App() {
         setCart(createEmptyCart());
       }
       setCartLoadError(false);
+      setLoadedCartOwner(cartOwner);
       setCartReady(true);
     }).catch(() => {
       window.clearTimeout(timeout);
@@ -221,7 +225,7 @@ export default function App() {
       }
     });
     return () => { cancelled = true; window.clearTimeout(timeout); };
-  }, [user, cartLoadAttempt]);
+  }, [user, cartOwner, cartLoadAttempt]);
 
 
   const updateCart = (updater: (prev: CartState) => CartState) => {
@@ -283,10 +287,14 @@ export default function App() {
   });
 
   useEffect(() => {
-    if (vendedoresQuery.isError || !isOnline) {
-      loadCatalogSnapshot<VendedorOption>('vendedores').then(setOfflineVendedores).catch(() => {});
+    let cancelled = false;
+    if (user && !isOnline) {
+      loadCatalogSnapshot<VendedorOption>('vendedores').then(list => {
+        if (!cancelled) setOfflineVendedores(list);
+      }).catch(() => {});
     }
-  }, [vendedoresQuery.isError, isOnline]);
+    return () => { cancelled = true; };
+  }, [user, isOnline]);
 
   const canChooseSeller = user?.role === 'Admin' || user?.role === 'Gerente';
   // A API é a fonte de elegibilidade; um vendedor comum só pode confirmar o próprio vínculo.
@@ -300,19 +308,20 @@ export default function App() {
   const draftHasContent = !!cart.cliente || cart.itens.length > 0 || (cart.pagamentos?.length ?? 0) > 0;
   const conflictingSeller = !!user && !canChooseSeller && draftHasContent
     && !!cart.vendedor && cart.vendedor.idVen !== user.idVen;
-  const sellerConfirmed = !!sessionSeller && cartReady && !conflictingSeller && cart.vendedor?.idVen === sessionSeller.idVen;
+  const ownCartReady = cartReady && !cartLoadError && loadedCartOwner === cartOwner;
+  const sellerConfirmed = !!sessionSeller && ownCartReady && !conflictingSeller && cart.vendedor?.idVen === sessionSeller.idVen;
 
   // Após restaurar a sacola da conta, vincular automaticamente o vendedor validado.
   // Nunca transferir um pedido já iniciado de outro vendedor nem sobrescrever dados antes de carregar o IndexedDB.
   const autoSellerId = !canChooseSeller ? sessionSeller?.idVen : undefined;
   const autoSellerName = !canChooseSeller ? sessionSeller?.nome.trim() : undefined;
   useEffect(() => {
-    if (!user || !cartReady || cartLoadError || conflictingSeller || !autoSellerId || !autoSellerName) return;
+    if (!user || !ownCartReady || conflictingSeller || !autoSellerId || !autoSellerName) return;
     if (cart.vendedor?.idVen === autoSellerId && cart.vendedor.nome === autoSellerName) return;
     const next = { ...cart, vendedor: { idVen: autoSellerId, nome: autoSellerName } };
     setCart(next);
     saveCartToIdb(next).catch(() => {});
-  }, [user, cartReady, cartLoadError, conflictingSeller, autoSellerId, autoSellerName, cart]);
+  }, [user, ownCartReady, conflictingSeller, autoSellerId, autoSellerName, cart]);
 
   const pagamentos = pgtosQuery.data ?? offlinePgtos;
 
@@ -604,7 +613,7 @@ export default function App() {
 
   if ((!sellerConfirmed || !empresaNome) && tab !== 'conta' && !(isPrivileged && tab === 'admin-area')) {
     const selected = sellerOptions.find(v => String(v.idVen) === selectedSellerId);
-    const canEnter = !!selected && cartReady && !!empresaNome;
+    const canEnter = !!selected && ownCartReady && !!empresaNome;
     return <main className="flex min-h-[100dvh] items-center justify-center p-5">
       <form className="w-full max-w-sm space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6" onSubmit={e => {
         e.preventDefault();
