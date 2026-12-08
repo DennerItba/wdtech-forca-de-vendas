@@ -18,8 +18,21 @@ if ([string]::IsNullOrWhiteSpace($WorkspaceDir)) {
     $WorkspaceDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 }
 
-Write-Host "[WDTECH Update] Executando backup preventivo antes da atualização..."
-& (Join-Path $WorkspaceDir "scripts\backup\backup_wdtech.ps1") -WorkspaceDir $WorkspaceDir -InstallRoot $InstallRoot -BackupRoot (Join-Path $InstallRoot "Backups") -SkipPgDump
+$svc = Get-Service -Name $ServiceName -ErrorAction Stop
+$wasRunning = $svc.Status -eq 'Running'
+if (-not (Test-Path (Join-Path $InstallRoot "Data\wdtech_local.db"))) {
+    throw 'Banco operacional instalado nao encontrado. Confira InstallRoot.'
+}
+Write-Host "[WDTECH Update] Backup preventivo com a API parada..."
+if ($wasRunning) {
+    Stop-Service -Name $ServiceName
+    (Get-Service -Name $ServiceName).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
+}
+try {
+    & (Join-Path $WorkspaceDir "scripts\backup\backup_wdtech.ps1") -WorkspaceDir $WorkspaceDir -InstallRoot $InstallRoot -BackupRoot (Join-Path $InstallRoot "Backups") -SkipPgDump
+} finally {
+    if ($wasRunning) { Start-Service -Name $ServiceName }
+}
 
 Write-Host "[WDTECH Update] Reinstalando binários Release e wwwroot preservando Data/ e Config/..."
 & (Join-Path $PSScriptRoot "install_service.ps1") -WorkspaceDir $WorkspaceDir -InstallRoot $InstallRoot -ServiceName $ServiceName -ListenPort $ListenPort -ErpWriteEnabled $ErpWriteEnabled -AccessUrl $AccessUrl
