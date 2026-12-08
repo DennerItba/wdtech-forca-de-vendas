@@ -1,5 +1,7 @@
 # Manual de Instalação — WDTECH Força de Vendas
 
+**Para uma nova empresa ou atualização:** consulte [Implantação em novo cliente](IMPLANTACAO_NOVO_CLIENTE.md). A conexão privada NetBird é a opção em teste; os túneis abaixo são alternativas legadas. O painel agora oferece QR local e gestão de credenciais. HTTP privado não é instalação PWA HTTPS definitiva.
+
 > **Aplicativo:** WDTECH Força de Vendas  
 > **Slogan:** *A tecnologia em suas mãos.*  
 > **Modo de execução:** PWA multiplataforma (abre em tela cheia, sem barras do navegador, com operação online/offline e preservação de pedidos pendentes) + APK Android assinado opcional.
