@@ -90,6 +90,58 @@ public sealed class AuthController(
             long.Parse(User.FindFirstValue("id_emp") ?? "1")));
     }
 
+    public sealed record ChangeCredentialsRequest(long? UserId, string CurrentPassword, string Username, string? NewPassword);
+
+    [HttpGet("usuarios")]
+    [Authorize(Roles = "Admin")]
+    public ActionResult<IReadOnlyList<UserProfileDto>> ListUsers() => Ok(localDb.ListActiveUsers());
+
+    [HttpPut("credenciais")]
+    [Authorize]
+    public ActionResult<object> ChangeCredentials([FromBody] ChangeCredentialsRequest request)
+    {
+        if (!long.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub"), out var actorId))
+            return Forbid();
+        var actor = localDb.FindActiveUserById(actorId);
+        if (actor is null) return Forbid();
+        var targetId = request.UserId ?? actorId;
+        if (targetId != actorId && actor.Role != "Admin") return Forbid();
+
+        var username = request.Username?.Trim() ?? "";
+        if (!System.Text.RegularExpressions.Regex.IsMatch(username, @"\A[a-zA-Z0-9][a-zA-Z0-9._@-]{2,63}\z"))
+            return BadRequest(new { message = "Usuário deve ter 3 a 64 caracteres: letras, números, ponto, hífen, @ ou sublinhado." });
+        var password = request.NewPassword;
+        if (!string.IsNullOrEmpty(password) && (password.Length < 12 || password.Length > 128 ||
+            string.IsNullOrWhiteSpace(password) || password.Equals(username, StringComparison.OrdinalIgnoreCase)))
+            return BadRequest(new { message = "Nova senha: use de 12 a 128 caracteres, diferente do usuário." });
+        if (string.IsNullOrEmpty(request.CurrentPassword) || request.CurrentPassword.Length > 512)
+            return BadRequest(new { message = "Informe a sua senha atual." });
+
+        var rateKey = $"credentials:{actor.Id}";
+        var (allowed, retryAfter) = rateLimiter.Check(rateKey);
+        if (!allowed)
+        {
+            Response.Headers.RetryAfter = retryAfter.ToString();
+            return StatusCode(429, new { message = "Muitas tentativas. Tente novamente mais tarde." });
+        }
+        if (!CredentialProtector.VerifyPassword(request.CurrentPassword, actor.PasswordHash))
+        {
+            rateLimiter.RecordFailure(rateKey);
+            return BadRequest(new { message = "Sua senha atual está incorreta." });
+        }
+        rateLimiter.Reset(rateKey);
+        var target = localDb.FindActiveUserById(targetId);
+        if (target is null) return NotFound(new { message = "Usuário ativo não encontrado." });
+        if (target.Username == username && string.IsNullOrEmpty(password))
+            return BadRequest(new { message = "Nenhuma alteração informada." });
+        var hash = string.IsNullOrEmpty(password) ? target.PasswordHash : CredentialProtector.HashPassword(password);
+        if (!localDb.TryChangeUserCredentials(actor, target, username, hash))
+            return Conflict(new { message = "Usuário já utilizado ou dados alterados simultaneamente. Atualize a tela." });
+        localDb.AddAudit(actor.Username, actor.Role, actor.IdEmp, actor.IdVen,
+            "APP_CREDENTIALS_CHANGED", $"app_user:{target.Id}", "Credenciais alteradas; sessões anteriores invalidadas.");
+        return Ok(new { message = "Credenciais atualizadas.", requiresLogin = targetId == actorId });
+    }
+
     public sealed record ManagerOverrideRequest(
         string Username,
         string Password,
