@@ -9,6 +9,10 @@ namespace WdtechForcaVendas.Api.Security;
 
 public sealed class JwtTokenService(AppOptions options)
 {
+    public static string CredentialStamp(AppUserRecord user) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            Encoding.UTF8.GetBytes(user.Username + "\n" + user.PasswordHash)));
+
     public (string Token, DateTime ExpiresAtUtc) GenerateToken(AppUserRecord user)
     {
         var expires = DateTime.UtcNow.AddMinutes(options.JwtExpirationMinutes);
@@ -17,6 +21,7 @@ public sealed class JwtTokenService(AppOptions options)
             new(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
             new(ClaimTypes.Name, user.Username),
             new(ClaimTypes.Role, user.Role),
+            new("credential_stamp", CredentialStamp(user)),
             new("nome", user.Nome),
             new("id_ven", user.IdVen.ToString()),
             new("id_emp", user.IdEmp.ToString()),
