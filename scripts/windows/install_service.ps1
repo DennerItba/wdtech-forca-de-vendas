@@ -19,7 +19,8 @@ param(
     [switch]$ImportExistingWorkspaceData,
     [ValidateSet('Preserve','true','false')]
     [string]$ErpWriteEnabled = 'Preserve',
-    [string]$AccessUrl
+    [string]$AccessUrl,
+    [long]$EmpresaId = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -67,6 +68,25 @@ if ($AccessUrl) {
         $parsed.Scheme -notin @('http','https') -or $parsed.UserInfo -or $parsed.Query -or
         $parsed.Fragment -or $parsed.AbsolutePath -ne '/') { throw 'URL de acesso invalida.' }
     $envMap['WDTECH_ACCESS_URL'] = $parsed.AbsoluteUri
+}
+if ($EmpresaId -lt 0) { throw 'EmpresaId invalido.' }
+if ($existing -and $EmpresaId -gt 0) {
+    throw 'EmpresaId somente na instalacao nova. Nao altere a empresa de uma instalacao existente.'
+}
+if (-not $existing) {
+    if ($EmpresaId -gt 0) { $envMap['WDTECH_EMPRESA_ID'] = $EmpresaId.ToString() }
+    else { $envMap['WDTECH_EMPRESA_ID'] = '1' }
+    if (Test-Path (Join-Path $dataDir "wdtech_local.db")) {
+        throw 'Ja existe banco nesta pasta sem servico registrado. Revise os dados antes de instalar.'
+    }
+}
+if ($existing -and $envMap['WDTECH_LOCAL_DB'] -and
+    $envMap['WDTECH_LOCAL_DB'] -ne (Join-Path $dataDir "wdtech_local.db")) {
+    throw 'Banco operacional usa caminho personalizado. Ajuste InstallRoot antes de atualizar; nenhum dado foi alterado.'
+}
+if ($existing -and $envMap['WDTECH_ENV_FILE'] -and
+    $envMap['WDTECH_ENV_FILE'] -ne (Join-Path $cfgDir ".env.local")) {
+    throw 'Arquivo de configuracao usa caminho personalizado. Ajuste InstallRoot antes de atualizar.'
 }
 if (-not $existing -and $effectiveWrite -ne 'false') {
     throw 'Nova instalacao deve iniciar com ERP_WRITE_ENABLED=false.'
@@ -172,6 +192,7 @@ $envMap['WDTECH_LOCAL_DB'] = $targetDb
 $envMap['WDTECH_LOGS_DIR'] = $logsDir
 $envMap['ERP_WRITE_ENABLED'] = $effectiveWrite
 $envMap['SWAGGER_ENABLED'] = 'false'
+$envMap['WDTECH_ALLOW_DEV_SEED'] = 'false'
 $envVars = @($envMap.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" })
 Set-ItemProperty -Path $regPath -Name "Environment" -Type MultiString -Value $envVars
 
