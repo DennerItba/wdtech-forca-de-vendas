@@ -456,6 +456,64 @@ public sealed class LocalOperationalDb
             r.GetInt32(7) == 1);
     }
 
+    // Credential management is confined to the application's SQLite database.
+    public AppUserRecord? FindActiveUserById(long id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, username, password_hash, nome, role, id_ven, id_emp, ativo
+              FROM app_users WHERE id = $id AND ativo = 1;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        return new AppUserRecord(r.GetInt64(0), r.GetString(1), r.GetString(2),
+            r.GetString(3), r.GetString(4), r.GetInt64(5), r.GetInt64(6), r.GetInt32(7) == 1);
+    }
+
+    public IReadOnlyList<UserProfileDto> ListActiveUsers()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, username, nome, role, id_ven, id_emp
+              FROM app_users WHERE ativo = 1 ORDER BY nome, username;
+            """;
+        using var r = cmd.ExecuteReader();
+        var users = new List<UserProfileDto>();
+        while (r.Read())
+            users.Add(new UserProfileDto(r.GetInt64(0), r.GetString(1), r.GetString(2),
+                r.GetString(3), r.GetInt64(4), r.GetInt64(5)));
+        return users;
+    }
+
+    public bool TryChangeUserCredentials(AppUserRecord actor, AppUserRecord target, string newUsername, string newPasswordHash)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        // Atomic compare-and-swap: reject concurrent changes and case-insensitive duplicates.
+        // The actor must still be active and its credentials unchanged.
+        cmd.CommandText = """
+            UPDATE app_users SET username = $new, password_hash = $newHash
+             WHERE id = $id AND ativo = 1 AND username = $old AND password_hash = $oldHash
+               AND EXISTS (SELECT 1 FROM app_users a WHERE a.id = $actor
+                   AND a.ativo = 1 AND a.username = $actorName AND a.password_hash = $actorHash
+                   AND (a.id = $id OR a.role = 'Admin'))
+               AND NOT EXISTS (SELECT 1 FROM app_users u
+                   WHERE u.id <> $id AND lower(u.username) = lower($new));
+            """;
+        cmd.Parameters.AddWithValue("$new", newUsername);
+        cmd.Parameters.AddWithValue("$newHash", newPasswordHash);
+        cmd.Parameters.AddWithValue("$id", target.Id);
+        cmd.Parameters.AddWithValue("$old", target.Username);
+        cmd.Parameters.AddWithValue("$oldHash", target.PasswordHash);
+        cmd.Parameters.AddWithValue("$actor", actor.Id);
+        cmd.Parameters.AddWithValue("$actorName", actor.Username);
+        cmd.Parameters.AddWithValue("$actorHash", actor.PasswordHash);
+        return cmd.ExecuteNonQuery() == 1;
+    }
+
     public DiscountApprovalRecord SaveDiscountApproval(
         string operationUuid,
         long idEmp,
