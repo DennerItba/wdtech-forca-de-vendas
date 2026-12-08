@@ -115,13 +115,15 @@ export default function App() {
     const onExpired = (e: Event) => {
       const detail = (e as CustomEvent<string>).detail;
       clearSession();
+      qc.clear();
+      setTab('meus-pedidos');
       setUser(null);
       setUserMenuOpen(false);
       setSessionNotice(detail || 'Sua sessão no aplicativo expirou. Faça login novamente.');
     };
     window.addEventListener('wdtech:session-expired', onExpired);
     return () => window.removeEventListener('wdtech:session-expired', onExpired);
-  }, []);
+  }, [qc]);
 
   useEffect(() => {
     if (!user || !isOnline) return;
@@ -585,7 +587,7 @@ export default function App() {
   ];
   const activeMenu = ['novo-pedido', 'carrinho', 'meus-pedidos'].includes(tab) ? 'meus-pedidos' : tab;
 
-  if ((!sellerConfirmed || !empresaNome) && !(isPrivileged && tab === 'admin-area')) {
+  if ((!sellerConfirmed || !empresaNome) && tab !== 'conta' && !(isPrivileged && tab === 'admin-area')) {
     const selected = sellerOptions.find(v => String(v.idVen) === selectedSellerId);
     const canEnter = !!selected && cartReady && !!empresaNome;
     return <main className="flex min-h-[100dvh] items-center justify-center p-5">
@@ -619,7 +621,8 @@ export default function App() {
         {!isOnline && <p className="text-center text-xs text-[var(--text-muted)]">Modo offline · última carga disponível</p>}
         <div className="flex items-center justify-center gap-4 text-xs text-[var(--text-muted)]">
           {isPrivileged && <button type="button" className="underline hover:text-[var(--text-primary)] cursor-pointer" onClick={() => setTab('admin-area')}>Configurações</button>}
-          <button type="button" className="underline hover:text-[var(--text-primary)] cursor-pointer" onClick={() => { clearSession(); setUser(null); setTab('meus-pedidos'); }}>Sair</button>
+          <button type="button" className="underline hover:text-[var(--text-primary)] cursor-pointer" onClick={() => setTab('conta')}>Usuário e senha</button>
+          <button type="button" className="underline hover:text-[var(--text-primary)] cursor-pointer" onClick={() => { clearSession(); qc.clear(); setUser(null); setTab('meus-pedidos'); }}>Sair</button>
         </div>
       </form>
     </main>;
@@ -741,6 +744,8 @@ export default function App() {
                       onClick={() => {
                         setUserMenuOpen(false);
                         clearSession();
+                        qc.clear();
+                        setTab('meus-pedidos');
                         setUser(null);
                       }}
                       className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-rose-300 hover:bg-rose-500/15 cursor-pointer"
