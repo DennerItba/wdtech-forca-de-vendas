@@ -135,11 +135,12 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(fullUrl, { ...init, headers });
   const text = await resp.text();
   let parsed: Record<string, unknown> | null = null;
+  let invalidJson = false;
   if (text) {
     try {
       parsed = JSON.parse(text) as Record<string, unknown>;
     } catch {
-      parsed = null;
+      invalidJson = true;
     }
   }
 
@@ -175,7 +176,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     throw err;
   }
 
-  if (parsed === null && text) {
+  if (invalidJson) {
     throw new Error('O servidor retornou uma página inesperada. Confira o endereço e a autenticação do acesso remoto.');
   }
   return parsed as T;
