@@ -5,7 +5,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
-  Cloud,
+  Wifi,
   Database,
   HardDrive,
   Lock,
@@ -69,9 +69,9 @@ export function IntegracoesMonitorPage() {
               {s?.protocolStatus ?? 'Carregando estado da integração...'}
             </h2>
             <p className="mt-1 text-xs text-sky-200/80">
-              Integração nativa Nereus (127.0.0.1:8888 • ProcPedido).{' '}
+              Integração nativa Nereus (DataSnap • ProcPedido).{' '}
               {s?.erpWriteEnabled
-                ? 'Envio comercial ativo e operacional.'
+                ? 'Envio comercial habilitado.'
                 : 'Envio temporariamente pausado pelo administrador.'}
             </p>
           </div>
@@ -125,24 +125,24 @@ export function IntegracoesMonitorPage() {
           <Card className="p-3.5">
             <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
               <span>Serviço Nereus</span>
-              <Server className={`h-4 w-4 ${p.nereusServiceDetected ? 'text-sky-400' : 'text-amber-400'}`} />
+              <Server className={`h-4 w-4 ${p.nereusReachable ? 'text-emerald-400' : 'text-amber-400'}`} />
             </div>
             <p className="mt-1.5 text-base font-extrabold text-sky-400">
-              {p.nereusServiceDetected ? 'anServer Ativo' : 'Não detectado'}
+              {p.nereusReachable ? 'Porta acessível' : 'Sem resposta TCP'}
             </p>
-            <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">{p.nereusProtocol}</p>
+            <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">{p.nereusProtocol} • {p.nereusServiceDetected ? 'Processo local detectado' : 'Processo local não detectado'}</p>
           </Card>
 
           <Card className="p-3.5">
             <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-              <span>Cloudflare Tunnel</span>
-              <Cloud className={`h-4 w-4 ${p.cloudflareTunnelActive ? 'text-emerald-400' : 'text-amber-400'}`} />
+              <span>Rede privada NetBird</span>
+              <Wifi className={`h-4 w-4 ${p.netbirdConnected ? 'text-emerald-400' : 'text-amber-400'}`} />
             </div>
             <p className="mt-1.5 text-base font-extrabold">
-              {p.cloudflareTunnelActive ? 'Ativo (HTTPS)' : p.cloudflareInstalled ? 'Instalado (Inativo)' : 'Não instalado'}
+              {p.netbirdStatus ?? 'Status indisponível'}
             </p>
             <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-              Usuários ativos: {p.usuariosAtivos}
+              Contas habilitadas: {p.usuariosAtivos}
             </p>
           </Card>
 
@@ -160,6 +160,26 @@ export function IntegracoesMonitorPage() {
             </p>
           </Card>
         </div>
+      )}
+
+      {p && (
+        <Card className="p-4">
+          <h3 className="text-base font-bold">Acesso em celulares e tablets</h3>
+          <p className="mt-1 text-xs text-[var(--text-muted)]">
+            {p.netbirdFqdn || 'Nome privado não detectado'}{p.netbirdIp ? ' • ' + p.netbirdIp : ''}
+          </p>
+          {p.accessUrl && p.accessQrPng ? (
+            <div className="mt-3 flex flex-wrap items-start gap-4">
+              <img className="w-40 rounded-lg bg-white p-2" alt="QR Code de acesso WDTECH" src={`data:image/png;base64,${p.accessQrPng}`} />
+              <div className="min-w-0 flex-1 space-y-2">
+                <a className="break-all text-sm font-medium text-sky-400 underline" href={p.accessUrl} target="_blank" rel="noreferrer">{p.accessUrl}</a>
+                <div><a className="text-sm text-sky-400 underline" href={`data:image/png;base64,${p.accessQrPng}`} download="WDTECH-QR.png">Baixar QR Code</a></div>
+                <p className="text-xs text-[var(--text-muted)]">Conecte o dispositivo à rede autorizada antes de acessar. {p.accessUrl.startsWith('http:') ? 'HTTP privado: teste de acesso, não instalação PWA HTTPS.' : 'Valide o certificado e o acesso no dispositivo antes de instalar.'}</p>
+              </div>
+            </div>
+          ) : <p className="mt-2 text-sm text-[var(--text-muted)]">Nenhum endereço de acesso detectado. Confira a conexão NetBird ou configure WDTECH_ACCESS_URL no servidor.</p>}
+          <p className="mt-3 text-[11px] text-[var(--text-muted)]">Estado do agente NetBird e teste TCP do DataSnap; não comprovam que um pedido será aceito pelo ERP.</p>
+        </Card>
       )}
 
       {/* KPIs */}
